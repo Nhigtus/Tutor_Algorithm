@@ -1,17 +1,19 @@
 //! Ventana principal: une documento, ejecución y paneles.
 
-use crate::doc::{Category, Program};
+use crate::doc::{edit, Category, Program};
+use crate::history::{first_change, History};
 use crate::runner::trace::Event;
 use crate::runner::{self, errors, Python, Run, Status};
 use crate::theme::{self, Theme};
-use crate::views::{blocks::BlocksView, data::{Choices, DataView}, editor::EditorView};
+use crate::update::{self, State as Update, Updater};
+use crate::views::{blocks::{Action, BlocksView, Interaction}, data::{Choices, DataView}, editor::EditorView};
 use crate::viz::{self, Visualizer};
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers, RichText, Ui};
 use egui_file_dialog::{FileDialog, FileDialogLabels};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub const NAME: &str = "Trazo";
+pub const NAME: &str = "Tutor_Algorithm";
 
 const WELCOME: &str = "# Escribe tu algoritmo aquí o abre uno en «Ejemplos».\n\n";
 
@@ -25,6 +27,8 @@ struct Session {
     theme: String,
     scale: f32,
     speed: f32,
+    palette: bool,
+    auto_check: bool,
 }
 
 impl Default for Session {
@@ -36,6 +40,8 @@ impl Default for Session {
             theme: "Noche".into(),
             scale: 1.0,
             speed: 3.0,
+            palette: true,
+            auto_check: true,
         }
     }
 }
@@ -72,6 +78,9 @@ pub struct App {
     visualizers: Vec<Box<dyn Visualizer>>,
     /// Con `--paso N`: abre en ese paso, en pausa.
     start_step: Option<usize>,
+    history: History,
+    interaction: Interaction,
+    updater: Updater,
 }
 
 impl App {
@@ -114,10 +123,16 @@ impl App {
             choices: Choices::default(),
             visualizers: viz::registry(),
             start_step: args.step,
+            history: History::new(&s.text),
+            interaction: Interaction::default(),
+            updater: Updater::new(),
             s,
         };
         app.choose_theme(&cc.egui_ctx);
         app.reparse();
+        if app.s.auto_check {
+            app.check_updates(&cc.egui_ctx, true);
+        }
         if args.run {
             app.start(&cc.egui_ctx);
         }
@@ -140,7 +155,52 @@ impl App {
         }
     }
 
-    fn text_changed(&mut self) {
+    fn check_updates(&self, ctx: &egui::Context, quiet: bool) {
+        let ctx = ctx.clone();
+        self.updater.check(quiet, move || ctx.request_repaint());
+    }
+
+    fn apply(&mut self, action: Action) {
+        let (src, p) = (&self.s.text, &self.program);
+        let result = match action {
+            Action::GoTo(line) => {
+                self.go_to = Some(line);
+                return;
+            }
+            Action::Replace(r, text) => edit::replace_expr(src, p, &r, &text),
+            Action::Move(r, slot) => edit::move_block(src, p, &r, &slot),
+            Action::Insert(t, slot) => edit::insert(src, t, &slot),
+            Action::Delete(r) => edit::delete(src, p, &r),
+            Action::Duplicate(r) => edit::duplicate(src, p, &r),
+            Action::Branch(r, elif) => match p.block_at(&r) {
+                Some(b) => edit::add_branch(src, b, elif),
+                None => return,
+            },
+        };
+        match result {
+            Ok(new) if new == self.s.text => {}
+            Ok(new) => {
+                self.cursor_line = first_change(&self.s.text, &new);
+                self.s.text = new;
+                self.notice = None;
+                self.text_changed(false);
+            }
+            Err(e) => self.notice = Some(e),
+        }
+    }
+
+    fn undo(&mut self, redo: bool) {
+        let step = if redo { self.history.redo() } else { self.history.undo() };
+        if let Some((text, line)) = step {
+            self.s.text = text;
+            self.go_to = Some(line);
+            self.text_changed(false);
+        }
+    }
+
+    fn text_changed(&mut self, typing: bool) {
+        self.history.record(&self.s.text, typing);
+        self.interaction.cancel();
         self.s.dirty = true;
         self.stop();
         self.reparse();
@@ -194,6 +254,8 @@ impl App {
         self.s.dirty = false;
         self.notice = None;
         self.choices.clear();
+        self.history = History::new(&self.s.text);
+        self.interaction.cancel();
         self.program = Program::default();
         self.reparse();
         self.go_to = Some(1);
@@ -248,6 +310,15 @@ impl App {
             return;
         }
         let hit = |m, k| ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(m, k)));
+        // Mientras se escribe en un bloque, Ctrl+Z es de esa casilla.
+        if !self.interaction.typing() {
+            if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
+                self.undo(true);
+            }
+            if hit(Modifiers::COMMAND, Key::Z) {
+                self.undo(false);
+            }
+        }
         if hit(Modifiers::COMMAND, Key::S) {
             self.save();
         }
@@ -329,6 +400,7 @@ impl App {
                 }
             });
             ui.menu_button("Apariencia", |ui| self.appearance(ui));
+            ui.menu_button("Ayuda", |ui| self.help(ui));
             ui.separator();
 
             let running = self.run.as_ref().is_some_and(Run::active);
@@ -347,6 +419,70 @@ impl App {
             let mark = if self.s.dirty { " •" } else { "" };
             ui.label(RichText::new(format!("{file}{mark}")).color(self.theme.texto_suave))
                 .on_hover_text(if self.s.dirty { "Hay cambios sin guardar" } else { "Guardado" });
+        });
+    }
+
+    fn help(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new(format!("{NAME} {}", update::VERSION)).strong());
+        let busy = matches!(self.updater.state(), Update::Checking | Update::Downloading(_));
+        if ui.add_enabled(!busy, egui::Button::new("Buscar actualizaciones")).clicked() {
+            ui.close_menu();
+            self.check_updates(ui.ctx(), false);
+        }
+        ui.checkbox(&mut self.s.auto_check, "Buscarlas al abrir");
+        ui.separator();
+        ui.hyperlink_to("Ver todas las versiones", update::RELEASES);
+    }
+
+    /// Aviso de versión nueva; no ocupa espacio si no hay nada que decir.
+    fn update_bar(&mut self, ctx: &egui::Context) {
+        let state = self.updater.state();
+        if matches!(state, Update::Idle) {
+            return;
+        }
+        egui::TopBottomPanel::top("actualizar").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let hide = |ui: &mut Ui| {
+                    if ui.button("Cerrar").clicked() {
+                        self.updater.dismiss();
+                    }
+                };
+                match &state {
+                    Update::Idle => {}
+                    Update::Checking => {
+                        ui.spinner();
+                        ui.label("Buscando actualizaciones…");
+                    }
+                    Update::UpToDate => {
+                        ui.label(format!("Ya tienes la versión más reciente ({}).", update::VERSION));
+                        hide(ui);
+                    }
+                    Update::Available(r) => {
+                        ui.label(RichText::new(format!("Hay una versión nueva: {}", r.version)).strong().color(self.theme.acento));
+                        let b = ui.button(RichText::new("Actualizar").strong());
+                        let b = if r.notes.is_empty() { b } else { b.on_hover_text(&r.notes) };
+                        if b.clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.updater.install(move || ctx.request_repaint());
+                        }
+                        hide(ui);
+                    }
+                    Update::Downloading(p) => {
+                        ui.add(egui::ProgressBar::new(*p as f32 / 100.0).desired_width(260.0).text(format!("Descargando {p}%")));
+                    }
+                    Update::Ready(v) => {
+                        ui.label(format!("La versión {v} ya está instalada. Tu código se conserva al reiniciar."));
+                        if ui.button(RichText::new("Reiniciar ahora").strong()).clicked() {
+                            crate::RESTART.store(true, std::sync::atomic::Ordering::Relaxed);
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                    Update::Failed(e) => {
+                        ui.label(RichText::new(e).color(self.theme.error));
+                        hide(ui);
+                    }
+                }
+            });
         });
     }
 
@@ -571,6 +707,7 @@ impl eframe::App for App {
             self.top_bar(ui);
             ui.add_space(3.0);
         });
+        self.update_bar(ctx);
         egui::TopBottomPanel::bottom("salida").resizable(true).default_height(128.0).min_height(74.0).show(ctx, |ui| {
             ui.add_space(4.0);
             self.timeline(ui);
@@ -582,25 +719,43 @@ impl eframe::App for App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.strong("Bloques");
-                if let Some(l) = self.broken_at {
-                    ui.label(RichText::new(format!("código incompleto en la línea {l}")).small().color(self.theme.acento));
+                ui.toggle_value(&mut self.s.palette, "➕ Crear").on_hover_text("Muestra los bloques que puedes agregar");
+                if ui.add_enabled(self.history.can_undo(), egui::Button::new("⟲")).on_hover_text("Deshacer (Ctrl+Z)").clicked() {
+                    self.undo(false);
+                }
+                if ui.add_enabled(self.history.can_redo(), egui::Button::new("⟳")).on_hover_text("Rehacer (Ctrl+Y)").clicked() {
+                    self.undo(true);
                 }
             });
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            if let Some(l) = self.broken_at {
+                let m = format!("Código incompleto en la línea {l}. Complétalo para editar los bloques.");
+                ui.label(RichText::new(m).small().color(self.theme.acento));
+            }
+            let view = BlocksView {
+                src: &self.s.text,
+                editable: self.broken_at.is_none(),
+                theme: &self.theme,
+                scale: self.s.scale,
+                active,
+                error: failed,
+                cursor_line: self.cursor_line,
+                counts: if has_steps { &self.counts.1 } else { &[] },
+                scroll_to_active: moved,
+            };
+            let mut action = None;
+            if self.s.palette {
+                action = view.palette(ui, &self.program, &mut self.interaction);
+                ui.separator();
+            }
+            egui::ScrollArea::both().auto_shrink(false).drag_to_scroll(false).show(ui, |ui| {
                 ui.add_space(6.0);
-                let view = BlocksView {
-                    theme: &self.theme,
-                    scale: self.s.scale,
-                    active,
-                    error: failed,
-                    cursor_line: self.cursor_line,
-                    counts: if has_steps { &self.counts.1 } else { &[] },
-                    scroll_to_active: moved,
-                };
-                if let Some(line) = view.show(ui, &self.program.blocks) {
-                    self.go_to = Some(line);
+                if let Some(a) = view.show(ui, &self.program, &mut self.interaction) {
+                    action = Some(a);
                 }
             });
+            if let Some(a) = action {
+                self.apply(a);
+            }
         });
         egui::SidePanel::right("datos").default_width(width * 0.34).min_width(200.0).show(ctx, |ui| {
             ui.add_space(4.0);
@@ -631,7 +786,7 @@ impl eframe::App for App {
                 let out = view.show(ui, &mut self.s.text);
                 self.cursor_line = out.cursor_line.unwrap_or(self.cursor_line);
                 if out.changed {
-                    self.text_changed();
+                    self.text_changed(true);
                 }
             });
         });

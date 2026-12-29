@@ -1,22 +1,28 @@
 # Arquitectura
 
     texto Python ──► doc/ ──► bloques y pistas ──► views/blocks.rs
+         ▲                                              │ Action
+         └──────────────── doc/edit.rs ◄────────────────┘
          │
          └──► runner/ ──► Python + motor.py ──► traza ──► views/data.rs ──► viz/
 
 | Carpeta | Responsabilidad |
 |---|---|
 | `src/doc` | Convierte el texto en bloques (`blocks.rs`) y calcula qué casillas usa cada línea (`hints.rs`) |
+| `src/doc/edit.rs` | Mover, crear, borrar y editar bloques, como cambios en el texto |
 | `src/runner` | Lanza Python, recibe los pasos y explica errores. `motor.py` va dentro del ejecutable |
 | `src/viz` | Dibujos de datos, uno por archivo |
 | `src/views` | Paneles de la ventana |
 | `src/theme.rs` | Todos los colores |
+| `src/history.rs` | Deshacer y rehacer |
+| `src/update.rs` | Actualizaciones desde GitHub |
 | `src/app.rs` | Une todo |
 
 ## Reglas que conviene mantener
 
 1. **El texto es el original.** Los bloques se calculan a partir de él. Cada bloque y
-   expresión guarda su rango de bytes; la edición visual cambiará solo ese trozo.
+   expresión guarda su rango de bytes; `edit.rs` cambia solo ese trozo y rechaza todo
+   cambio que deje Python inválido.
 2. **Nada se pierde.** El código sin bloque propio sale como bloque genérico, y si está
    incompleto se ven los últimos bloques válidos.
 3. **Primero se graba, luego se reproduce.** La ejecución produce una traza completa;
@@ -38,16 +44,31 @@ anidados: es lo necesario para dibujar árboles y listas enlazadas.
 **Un ejemplo**: guarda el `.py` en `ejemplos/` y agrega una línea en `src/examples.rs`.
 Las pruebas lo ejecutan solas.
 
-**Un bloque**: agrega un caso en `Builder::statement` (`doc/blocks.rs`). El nombre del
+**Un bloque para crear**: una línea en `src/doc/palette.rs`.
+
+**Cómo se ve una instrucción**: agrega un caso en `Builder::statement` (`doc/blocks.rs`). El nombre del
 nodo es el de la gramática tree-sitter-python.
 
 **Un tema**: desde la app, *Apariencia → Crear mi propio tema*. Queda como `.json` en
-`~/.config/trazo/temas` o `%APPDATA%\trazo\temas`.
+`~/.config/tutor_algorithm/temas` o `%APPDATA%\tutor_algorithm\temas`.
 
 **El nombre de la app**: la constante `NAME` en `app.rs`.
 
+## Publicar una versión
+
+1. Sube el número en `Cargo.toml` y ejecuta `cargo check` para actualizar `Cargo.lock`.
+2. Escribe qué cambió en `CAMBIOS.md`, bajo `## X.Y.Z`.
+3. Sube los cambios a `main` y espera a que *Actions* termine en verde.
+4. `git tag vX.Y.Z && git push origin vX.Y.Z`
+
+GitHub compila, prueba y publica. Las apps instaladas lo detectan al abrirse, comprueban
+el SHA-256 y se reemplazan. Si cambias el nombre de los archivos publicados, las apps
+anteriores dejarán de encontrar la actualización.
+
+Quien pueda publicar versiones en el repositorio puede llegar a todos los equipos con la
+app: protege esa cuenta con verificación en dos pasos.
+
 ## Pendiente
 
-- [ ] Etapa 3: crear, arrastrar y editar bloques
 - [ ] Etapa 4: árbol de recursión, árboles binarios, listas enlazadas y montículos
 - [ ] Ideas: comparar dos algoritmos, gráfica de crecimiento de pasos según n

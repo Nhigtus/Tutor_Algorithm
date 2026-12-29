@@ -3,12 +3,18 @@
 mod app;
 mod doc;
 mod examples;
+mod history;
 mod runner;
 mod theme;
+mod update;
 mod views;
 mod viz;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// La app pide volver a abrirse, ya actualizada.
+pub static RESTART: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 pub struct Args {
@@ -19,7 +25,7 @@ pub struct Args {
 }
 
 impl Args {
-    /// trazo [archivo.py] [--ejecutar] [--paso N] [--tema NOMBRE]
+    /// tutor_algorithm [archivo.py] [--ejecutar] [--paso N] [--tema NOMBRE]
     fn read() -> Args {
         let mut a = Args::default();
         let mut it = std::env::args().skip(1);
@@ -41,10 +47,32 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(app::NAME)
-            .with_app_id("trazo")
+            .with_app_id(ID)
             .with_inner_size([1280.0, 720.0])
             .with_min_inner_size([720.0, 420.0]),
         ..Default::default()
     };
-    eframe::run_native("trazo", options, Box::new(|cc| Ok(Box::new(app::App::new(cc, args)))))
+    keep_old_data();
+    // Se averigua antes: en Linux la ruta cambia cuando se reemplaza el archivo.
+    let exe = std::env::current_exe();
+    eframe::run_native(ID, options, Box::new(|cc| Ok(Box::new(app::App::new(cc, args)))))?;
+    if RESTART.load(Ordering::Relaxed) {
+        if let Ok(exe) = exe {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+    }
+    Ok(())
+}
+
+const ID: &str = "tutor_algorithm";
+
+/// La versión 0.1 se llamaba «trazo»: conserva su sesión y sus temas.
+fn keep_old_data() {
+    let sessions = eframe::storage_dir("trazo").zip(eframe::storage_dir(ID));
+    let config = theme::config_dir().map(|d| (d.with_file_name("trazo"), d));
+    for (old, new) in sessions.into_iter().chain(config) {
+        if old.is_dir() && !new.exists() {
+            let _ = std::fs::rename(old, new);
+        }
+    }
 }

@@ -136,7 +136,7 @@ impl Theme {
     }
 }
 
-/// Carpeta de configuración: ~/.config/trazo o %APPDATA%\trazo.
+/// Carpeta de configuración: ~/.config/tutor_algorithm o %APPDATA%\tutor_algorithm.
 pub fn config_dir() -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
     let base = if cfg!(windows) {
@@ -144,7 +144,7 @@ pub fn config_dir() -> Option<PathBuf> {
     } else {
         var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|h| h.join(".config")))
     };
-    base.map(|b| b.join("trazo"))
+    base.map(|b| b.join("tutor_algorithm"))
 }
 
 /// Temas incluidos más los del usuario. También devuelve los que no se pudieron leer.

@@ -1,4 +1,4 @@
-# Motor de Trazo: ejecuta el algoritmo y anota cada paso.
+# Motor de Tutor_Algorithm: ejecuta el algoritmo y anota cada paso.
 #
 # Lo lanza la app con el Python del computador. Recibe en M el código y los
 # límites, y escribe por la salida original una línea JSON por mensaje:

@@ -12,7 +12,7 @@ use trace::{ErrorInfo, FrameSnap, Step, Trace, Value};
 
 const MOTOR: &str = include_str!("motor.py");
 const ARRANQUE: &str = "import sys,json;M=json.loads(sys.stdin.readline());\
-exec(compile(M['motor'],'<trazo>','exec'),{'__name__':'trazo','M':M})";
+exec(compile(M['motor'],'<tutor>','exec'),{'__name__':'tutor','M':M})";
 
 /// Límite de pasos: detiene ciclos infinitos sin agotar la memoria.
 pub const MAX_STEPS: usize = 20_000;
@@ -35,10 +35,10 @@ fn command(program: &str) -> Command {
     c
 }
 
-/// Busca un Python 3.8 o superior. `TRAZO_PYTHON` permite indicar otro.
+/// Busca un Python 3.8 o superior. `TUTOR_PYTHON` permite indicar otro.
 pub fn find_python() -> Option<Python> {
     let mut candidates: Vec<(String, Vec<String>)> = vec![];
-    if let Ok(p) = std::env::var("TRAZO_PYTHON") {
+    if let Ok(p) = std::env::var("TUTOR_PYTHON") {
         candidates.push((p, vec![]));
     }
     if cfg!(windows) {

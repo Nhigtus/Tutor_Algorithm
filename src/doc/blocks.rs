@@ -1,8 +1,7 @@
 //! De código Python a árbol de bloques.
 //!
 //! Cada bloque y cada expresión conservan su rango de bytes en el texto. Con eso
-//! la edición visual (etapa 3) podrá cambiar solo ese trozo, sin tocar comentarios
-//! ni formato del resto.
+//! la edición visual cambia solo ese trozo, sin tocar comentarios ni formato del resto.
 
 use super::hints::{self, Access};
 use std::ops::Range;
@@ -40,8 +39,7 @@ pub struct Section {
 #[derive(Clone, Debug)]
 pub struct Block {
     pub category: Category,
-    /// Trozo de texto que ocupa. Lo usará la edición visual (etapa 3).
-    #[allow(dead_code)]
+    /// Trozo de texto que ocupa; `edit.rs` cambia solo ese trozo.
     pub range: Range<usize>,
     /// Vacío en los bloques que tienen secciones.
     pub parts: Vec<Part>,
@@ -53,6 +51,8 @@ pub struct Block {
 pub struct Program {
     pub blocks: Vec<Block>,
     pub accesses: Vec<Access>,
+    /// Renglones (desde 0) que están dentro de un texto """…""": su sangría no se toca.
+    pub raw_rows: Vec<usize>,
 }
 
 impl Program {
@@ -68,7 +68,16 @@ impl Program {
             return Err(first_error(root).unwrap_or(1));
         }
         let b = Builder { src };
-        Ok(Program { blocks: b.body(root), accesses: hints::collect(root, src) })
+        Ok(Program { blocks: b.body(root), accesses: hints::collect(root, src), raw_rows: raw_rows(root) })
+    }
+
+    pub fn block_at(&self, r: &Range<usize>) -> Option<&Block> {
+        fn find<'a>(blocks: &'a [Block], r: &Range<usize>) -> Option<&'a Block> {
+            blocks.iter().find_map(|b| {
+                if b.range == *r { Some(b) } else { b.sections.iter().find_map(|s| find(&s.body, r)) }
+            })
+        }
+        find(&self.blocks, r)
     }
 
     /// Sección cuyo encabezado ocupa la línea dada.
@@ -86,6 +95,15 @@ impl Program {
         }
         find(&self.blocks, line)
     }
+}
+
+fn raw_rows(n: Node) -> Vec<usize> {
+    if n.kind() == "string" {
+        return (n.start_position().row + 1..=n.end_position().row).collect();
+    }
+    let mut c = n.walk();
+    let rows = n.children(&mut c).flat_map(raw_rows).collect();
+    rows
 }
 
 fn first_error(n: Node) -> Option<usize> {
