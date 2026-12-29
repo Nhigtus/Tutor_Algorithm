@@ -1,0 +1,25 @@
+name: Compilar
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compilar:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, archivo: trazo.exe, nombre: trazo-windows }
+          - { os: ubuntu-22.04, archivo: trazo, nombre: trazo-linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --release --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.nombre }}
+          path: target/release/${{ matrix.archivo }}
+          if-no-files-found: error
