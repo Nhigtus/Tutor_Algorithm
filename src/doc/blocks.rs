@@ -80,6 +80,20 @@ impl Program {
         find(&self.blocks, r)
     }
 
+    /// Bloque simple que ocupa la línea dada.
+    pub fn simple_at(&self, line: usize) -> Option<&Block> {
+        fn find(blocks: &[Block], line: usize) -> Option<&Block> {
+            blocks.iter().find_map(|b| {
+                if b.sections.is_empty() {
+                    b.lines.contains(&line).then_some(b)
+                } else {
+                    b.sections.iter().find_map(|s| find(&s.body, line))
+                }
+            })
+        }
+        find(&self.blocks, line)
+    }
+
     /// Sección cuyo encabezado ocupa la línea dada.
     pub fn section_at(&self, line: usize) -> Option<(&Block, &Section)> {
         fn find(blocks: &[Block], line: usize) -> Option<(&Block, &Section)> {

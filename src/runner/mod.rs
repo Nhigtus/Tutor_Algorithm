@@ -1,5 +1,6 @@
 //! Ejecución: encuentra Python, lanza el motor y recibe los pasos.
 
+pub mod calls;
 pub mod errors;
 pub mod trace;
 

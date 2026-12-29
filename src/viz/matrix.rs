@@ -12,6 +12,10 @@ fn rows(v: &Value) -> Option<Vec<&[Value]>> {
     (w > 0 && rows.iter().all(|r| r.len() == w && r.iter().all(Value::is_scalar))).then_some(rows)
 }
 
+fn w_len(m: &[&[Value]]) -> usize {
+    m[0].len().min(40)
+}
+
 impl Visualizer for Matrix {
     fn name(&self) -> &'static str {
         "Matriz"
@@ -82,6 +86,19 @@ impl Visualizer for Matrix {
                     let cell = Rect::from_min_size(pos2(o.x + head + c as f32 * (cw + 2.0), y), vec2(cw, ch));
                     let style = CellStyle::new(t, changed, access.get(&(r, c)).copied());
                     paint_cell(&p, cell, &m[r][c].text_max(10), font.clone(), &style);
+                }
+            }
+            // De qué casillas sale el valor que se está escribiendo.
+            let center = |(r, c): (usize, usize)| {
+                pos2(o.x + head + c as f32 * (cw + 2.0) + cw / 2.0, y0 + r as f32 * (ch + 2.0) + ch / 2.0)
+            };
+            let mut writes = access.iter().filter(|(_, w)| **w).map(|(k, _)| *k);
+            if let (Some(to), None) = (writes.next(), writes.next()) {
+                for (k, _) in access.iter().filter(|(k, w)| !**w && k.0 < h && k.1 < w_len(&m)) {
+                    let (a, b) = (center(*k), center(to));
+                    let tip = a.lerp(b, v.t);
+                    p.line_segment([a, tip], (2.0, Color32::from(t.lee).gamma_multiply(0.8)));
+                    p.circle_filled(tip, 3.5, Color32::from(t.lee));
                 }
             }
         };

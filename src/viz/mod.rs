@@ -1,6 +1,6 @@
 //! Dibujos de datos. Cada uno es un `Visualizer` independiente.
 //!
-//! Para agregar uno nuevo (árboles, montículos, conjuntos disjuntos…):
+//! Para agregar uno nuevo (conjuntos disjuntos, tablas hash…):
 //!   1. crea un archivo aquí e implementa `Visualizer`;
 //!   2. súmalo a `registry()`.
 //! La app lo elegirá sola cuando su `score` sea el mayor.
@@ -9,6 +9,8 @@ mod cells;
 mod graph;
 mod matrix;
 mod table;
+pub mod tree;
+pub mod tidy;
 
 use crate::doc::hints::{Access, Index};
 use crate::runner::trace::{Trace, Value};
@@ -30,6 +32,10 @@ pub struct VarView<'a> {
     pub line: usize,
     pub theme: &'a Theme,
     pub scale: f32,
+    /// Avance de la animación del paso, de 0 a 1. En 1 todo está en su lugar final.
+    pub t: f32,
+    /// Vista «Escena»: hay espacio para dibujar en grande.
+    pub stage: bool,
 }
 
 impl<'a> VarView<'a> {
@@ -79,6 +85,8 @@ pub fn registry() -> Vec<Box<dyn Visualizer>> {
         Box::new(cells::Cells),
         Box::new(matrix::Matrix),
         Box::new(graph::Graph),
+        Box::new(tree::Nodes),
+        Box::new(tree::Heap),
         Box::new(table::Table),
         Box::new(table::Text),
     ]
@@ -111,6 +119,25 @@ pub fn paint_cell(p: &Painter, r: Rect, text: &str, font: FontId, s: &CellStyle)
     p.with_clip_rect(r.intersect(p.clip_rect())).text(r.center(), Align2::CENTER_CENTER, text, font, s.text);
 }
 
+pub fn mix(a: impl Into<Color32>, b: impl Into<Color32>, t: f32) -> Color32 {
+    a.into().lerp_to_gamma(b.into(), t.clamp(0.0, 1.0))
+}
+
+/// De qué posición viene cada elemento, si en este paso se intercambió con otro.
+pub fn moves(before: Option<&[Value]>, now: &[Value]) -> Vec<Option<usize>> {
+    let mut from = vec![None; now.len()];
+    let Some(b) = before.filter(|b| b.len() == now.len()) else { return from };
+    let changed: Vec<usize> = (0..now.len()).filter(|i| b[*i] != now[*i]).collect();
+    let mut used = vec![];
+    for i in &changed {
+        if let Some(j) = changed.iter().find(|j| !used.contains(*j) && b[**j] == now[*i]) {
+            from[*i] = Some(*j);
+            used.push(*j);
+        }
+    }
+    from
+}
+
 pub fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
     ui.fonts(|f| f.layout_no_wrap(text.to_string(), font.clone(), Color32::WHITE).size().x)
 }
@@ -119,4 +146,18 @@ pub fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
 pub fn canvas(ui: &mut Ui, size: egui::Vec2) -> (Painter, Pos2) {
     let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     (ui.painter_at(r), r.min)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detecta_intercambios() {
+        let l = |v: &[i32]| v.iter().map(|n| Value::Num { v: n.to_string() }).collect::<Vec<_>>();
+        assert_eq!(moves(Some(&l(&[5, 2, 9])), &l(&[9, 2, 5])), [Some(2), None, Some(0)]);
+        assert_eq!(moves(Some(&l(&[5, 2])), &l(&[5, 7])), [None, None]);
+        assert_eq!(moves(Some(&l(&[5])), &l(&[5, 7])), [None, None]);
+        assert_eq!(moves(None, &l(&[1])), [None]);
+    }
 }

@@ -4,6 +4,7 @@ import heapq
 
 def dijkstra(grafo, origen):
     distancia = {nodo: float("inf") for nodo in grafo}
+    previo = {nodo: None for nodo in grafo}
     distancia[origen] = 0
     visitados = set()
     cola = [(0, origen)]
@@ -16,8 +17,9 @@ def dijkstra(grafo, origen):
             nuevo = costo + peso
             if nuevo < distancia[vecino]:
                 distancia[vecino] = nuevo
+                previo[vecino] = actual
                 heapq.heappush(cola, (nuevo, vecino))
-    return distancia
+    return distancia, previo
 
 
 grafo = {
@@ -28,4 +30,9 @@ grafo = {
     "E": [("F", 3)],
     "F": [],
 }
-print(dijkstra(grafo, "A"))
+distancia, previo = dijkstra(grafo, "A")
+
+camino = ["F"]
+while previo[camino[0]] is not None:
+    camino.insert(0, previo[camino[0]])
+print("De A a F:", " -> ".join(camino), "=", distancia["F"])

@@ -21,11 +21,13 @@ desactivar esa consulta en *Ayuda*.
 
     ./tutor_algorithm                                  abrir
     ./tutor_algorithm archivo.py --ejecutar            abrir y ejecutar
+    ./tutor_algorithm archivo.py --escena    abrir con los dibujos en grande
     ./tutor_algorithm archivo.py --paso 40             abrir en un paso exacto (útil para exponer)
 
 | Tecla | Acción |
 |---|---|
 | F5 | Ejecutar |
+| F6 | Vista «Escena»: dibujos en grande |
 | F9 / F10 | Paso anterior / siguiente |
 | F11 | Siguiente sin entrar en las funciones |
 | Ctrl+Z / Ctrl+Y | Deshacer / rehacer |
@@ -34,6 +36,9 @@ desactivar esa consulta en *Ayuda*.
 Con los bloques: **arrastra** desde *Crear* o entre bloques, haz **clic en una expresión**
 para cambiarla, **clic derecho** para más opciones y **suelta sobre la paleta** para borrar.
 Un clic en la paleta agrega el bloque después de la línea del cursor.
+
+Para que el dibujo reconozca mejor tus datos, usa nombres claros: `visitados`, `cola`,
+`previo` o `padre` en grafos; `izq`/`der` o `siguiente` en nodos; `monticulo` o `heap`.
 
 Significado de los colores en los datos: **relleno amarillo**, acaba de cambiar;
 **borde azul**, la línea actual lo lee; **borde amarillo**, la línea actual lo escribe.

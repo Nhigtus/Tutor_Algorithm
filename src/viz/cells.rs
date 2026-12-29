@@ -87,7 +87,7 @@ fn draw(ui: &mut Ui, v: &VarView, bars: bool) {
     let ch = 26.0 * v.scale;
     let index_h = if ordered { 13.0 * v.scale } else { 0.0 };
     let mark_h = if has_marks { 15.0 * v.scale } else { 0.0 };
-    let bar_h = if bars { 60.0 * v.scale } else { 0.0 };
+    let bar_h = if bars { (if v.stage { 130.0 } else { 60.0 }) * v.scale } else { 0.0 };
     let row_h = bar_h + ch + index_h + mark_h + 4.0;
     let (p, o) = canvas(ui, vec2(per_row.min(shown) as f32 * (cw + gap), rows as f32 * row_h));
 
@@ -96,6 +96,10 @@ fn draw(ui: &mut Ui, v: &VarView, bars: bool) {
     let lo = nums.iter().copied().fold(0.0, f64::min);
     let span = (hi - lo).max(1e-9);
 
+    let cell_at = |n: usize| {
+        pos2(o.x + (n % per_row) as f32 * (cw + gap), o.y + (n / per_row) as f32 * row_h)
+    };
+    let from = if ordered { moves(before, items) } else { vec![None; items.len()] };
     for n in 0..shown {
         let x = o.x + (n % per_row) as f32 * (cw + gap);
         let y = o.y + (n / per_row) as f32 * row_h;
@@ -105,19 +109,29 @@ fn draw(ui: &mut Ui, v: &VarView, bars: bool) {
             None => false,
         };
         let style = CellStyle::new(t, changed, access[n]);
+        // Un intercambio se ve como dos casillas que se cruzan.
+        let home = pos2(x, y);
+        let at = match from[n].filter(|m| *m < shown) {
+            Some(m) => cell_at(m).lerp(home, v.t),
+            None => home,
+        };
         if bars {
             let level = |q: f64| y + bar_h - 3.0 - ((q - lo) / span) as f32 * (bar_h - 6.0);
-            let (a, b) = (level(nums[n].max(0.0)), level(nums[n].min(0.0)));
+            // Si el valor cambió en su sitio, la barra crece o baja hasta el nuevo.
+            let old = before.filter(|_| from[n].is_none()).and_then(|b| b.get(n)?.num()).filter(|x| x.is_finite());
+            let h = old.map_or(nums[n], |o| o + (nums[n] - o) * v.t as f64);
+            let (a, b) = (level(h.max(0.0)), level(h.min(0.0)));
             let color = match (changed, access[n]) {
                 (true, _) => t.cambia,
                 (_, Some(true)) => t.acento,
                 (_, Some(false)) => t.lee,
                 _ => t.barra,
             };
-            p.rect_filled(Rect::from_min_max(pos2(x + 3.0, a), pos2(x + cw - 3.0, b.max(a + 2.0))), 2.0, color);
+            p.rect_filled(Rect::from_min_max(pos2(at.x + 3.0, a), pos2(at.x + cw - 3.0, b.max(a + 2.0))), 2.0, color);
         }
         let cy = y + bar_h;
-        paint_cell(&p, Rect::from_min_size(pos2(x, cy), vec2(cw, ch)), &texts[n], font.clone(), &style);
+        let cell = pos2(at.x, at.y + bar_h);
+        paint_cell(&p, Rect::from_min_size(cell, vec2(cw, ch)), &texts[n], font.clone(), &style);
         if ordered {
             p.text(pos2(x + cw / 2.0, cy + ch), Align2::CENTER_TOP, n, v.font(10.0), t.texto_suave.into());
             if !marks[n].is_empty() {

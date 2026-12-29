@@ -1,8 +1,9 @@
 //! Ventana principal: une documento, ejecución y paneles.
 
-use crate::doc::{edit, Category, Program};
+use crate::doc::{edit, Program};
 use crate::history::{first_change, History};
-use crate::runner::trace::Event;
+use crate::narrate::narrate;
+use crate::runner::calls::CallTree;
 use crate::runner::{self, errors, Python, Run, Status};
 use crate::theme::{self, Theme};
 use crate::update::{self, State as Update, Updater};
@@ -29,6 +30,8 @@ struct Session {
     speed: f32,
     palette: bool,
     auto_check: bool,
+    /// Vista «Escena»: los dibujos ocupan casi toda la ventana.
+    stage: bool,
 }
 
 impl Default for Session {
@@ -42,6 +45,7 @@ impl Default for Session {
             speed: 3.0,
             palette: true,
             auto_check: true,
+            stage: false,
         }
     }
 }
@@ -81,6 +85,9 @@ pub struct App {
     history: History,
     interaction: Interaction,
     updater: Updater,
+    calls: CallTree,
+    /// Momento en que se llegó al paso actual, para animarlo.
+    arrived: Option<f64>,
 }
 
 impl App {
@@ -99,6 +106,7 @@ impl App {
                 Err(e) => notice = Some(format!("No se pudo abrir {}: {e}", f.display())),
             }
         }
+        s.stage |= args.stage;
         if let Some(t) = args.theme {
             s.theme = t;
         }
@@ -126,8 +134,14 @@ impl App {
             history: History::new(&s.text),
             interaction: Interaction::default(),
             updater: Updater::new(),
+            calls: CallTree::default(),
+            arrived: None,
             s,
         };
+        // La letra de los textos no trae flechas ni ∅: se toman de la del código.
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().push("Hack".into());
+        cc.egui_ctx.set_fonts(fonts);
         app.choose_theme(&cc.egui_ctx);
         app.reparse();
         if app.s.auto_check {
@@ -208,6 +222,7 @@ impl App {
 
     fn stop(&mut self) {
         self.run = None;
+        self.calls = CallTree::default();
         self.playing = false;
         self.step = 0;
         self.counts = (usize::MAX, vec![]);
@@ -328,6 +343,9 @@ impl App {
         if hit(Modifiers::COMMAND, Key::N) {
             self.request(Replace::New);
         }
+        if hit(Modifiers::NONE, Key::F6) {
+            self.s.stage = !self.s.stage;
+        }
         if hit(Modifiers::NONE, Key::F5) {
             self.start(ctx);
         }
@@ -347,6 +365,7 @@ impl App {
     fn advance(&mut self, ctx: &egui::Context) {
         if let Some(r) = &mut self.run {
             if r.poll() {
+                self.calls = CallTree::build(&r.trace);
                 match self.start_step.take() {
                     Some(n) => self.go(n),
                     None => self.playing = self.steps() > 0,
@@ -400,6 +419,7 @@ impl App {
                 }
             });
             ui.menu_button("Apariencia", |ui| self.appearance(ui));
+            ui.toggle_value(&mut self.s.stage, "Escena").on_hover_text("Dibujos en grande, para ver o exponer el algoritmo (F6)");
             ui.menu_button("Ayuda", |ui| self.help(ui));
             ui.separator();
 
@@ -517,39 +537,25 @@ impl App {
         }
     }
 
-    /// Frase corta sobre el paso actual.
-    fn describe(&self) -> String {
-        let r = self.run.as_ref().unwrap();
-        let s = &r.trace.steps[self.step];
-        match s.event {
-            Event::End => "El programa terminó".into(),
-            Event::Call => {
-                let f = r.trace.frame(self.step, s.frames.len() - 1).map_or("", |f| &f.name);
-                format!("Línea {} · entra a {f}()", s.line)
-            }
-            Event::Return => {
-                let f = r.trace.frame(self.step, s.frames.len() - 1).map_or("", |f| &f.name);
-                let v = s.returned.map_or(String::new(), |i| r.trace.values[i].text_max(30));
-                format!("Línea {} · {f}() devuelve {v}", s.line)
-            }
-            Event::Line => {
-                let mut text = format!("Línea {}", s.line);
-                if let Some((b, sec)) = self.program.section_at(s.line) {
-                    let branch = matches!(b.category, Category::Decision | Category::Loop) && sec.header.len() > 1;
-                    let body = sec.body.first().zip(sec.body.last()).map(|(a, z)| a.lines.start..z.lines.end);
-                    if let (true, Some(body)) = (branch, body) {
-                        let enters = r.trace.next_line_same_frame(self.step).is_some_and(|l| body.contains(&l));
-                        text += match (b.category, enters) {
-                            (Category::Loop, true) => " · da otra vuelta",
-                            (Category::Loop, false) => " · el ciclo termina",
-                            (_, true) => " · se cumple",
-                            (_, false) => " · no se cumple",
-                        };
-                    }
-                }
-                text
-            }
+    /// Avance de la animación del paso. Al retroceder o saltar no se anima.
+    fn animation(&mut self, ctx: &egui::Context, moved: bool, last: usize) -> f32 {
+        let now = ctx.input(|i| i.time);
+        let length = if self.playing { (0.75 / self.s.speed as f64).min(0.5) } else { 0.45 };
+        if moved {
+            self.arrived = (self.step == last.wrapping_add(1) && length > 0.05).then_some(now);
         }
+        let Some(start) = self.arrived else { return 1.0 };
+        let t = ((now - start) / length).clamp(0.0, 1.0) as f32;
+        if t < 1.0 {
+            ctx.request_repaint();
+        } else {
+            self.arrived = None;
+        }
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn caption(&self) -> String {
+        self.run.as_ref().map_or(String::new(), |r| narrate(&self.program, &r.trace, self.step))
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
@@ -636,7 +642,7 @@ impl App {
         }
     }
 
-    fn data(&mut self, ui: &mut Ui) {
+    fn data(&mut self, ui: &mut Ui, t: f32, moved: bool) {
         let Some(r) = self.run.as_ref().filter(|r| !r.trace.steps.is_empty()) else {
             ui.add_space(20.0);
             ui.label(
@@ -650,10 +656,16 @@ impl App {
             step: self.step,
             program: &self.program,
             theme: &self.theme,
-            scale: self.s.scale,
+            scale: self.s.scale * if self.s.stage { 1.25 } else { 1.0 },
             visualizers: &self.visualizers,
+            calls: &self.calls,
+            t,
+            stage: self.s.stage,
+            moved,
         };
-        view.show(ui, &mut self.choices);
+        if let Some(step) = view.show(ui, &mut self.choices) {
+            self.go(step);
+        }
     }
 
     fn confirm(&mut self, ctx: &egui::Context) {
@@ -694,6 +706,7 @@ impl eframe::App for App {
             self.counts = (self.step, r.trace.line_counts(self.step));
         }
         let moved = has_steps && self.shown_step != self.step;
+        let t = self.animation(ctx, moved, self.shown_step);
         self.shown_step = if has_steps { self.step } else { usize::MAX };
         let trace = self.run.as_ref().map(|r| &r.trace);
         let active = trace.and_then(|t| t.steps.get(self.step)).map(|s| s.line).filter(|l| *l > 0);
@@ -715,83 +728,122 @@ impl eframe::App for App {
             egui::ScrollArea::both().auto_shrink(false).stick_to_bottom(true).show(ui, |ui| self.console(ui));
         });
         let width = ctx.screen_rect().width();
-        egui::SidePanel::left("bloques").default_width(width * 0.33).min_width(180.0).show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.strong("Bloques");
-                ui.toggle_value(&mut self.s.palette, "➕ Crear").on_hover_text("Muestra los bloques que puedes agregar");
-                if ui.add_enabled(self.history.can_undo(), egui::Button::new("⟲")).on_hover_text("Deshacer (Ctrl+Z)").clicked() {
-                    self.undo(false);
-                }
-                if ui.add_enabled(self.history.can_redo(), egui::Button::new("⟳")).on_hover_text("Rehacer (Ctrl+Y)").clicked() {
-                    self.undo(true);
-                }
-            });
-            if let Some(l) = self.broken_at {
-                let m = format!("Código incompleto en la línea {l}. Complétalo para editar los bloques.");
-                ui.label(RichText::new(m).small().color(self.theme.acento));
-            }
-            let view = BlocksView {
-                src: &self.s.text,
-                editable: self.broken_at.is_none(),
-                theme: &self.theme,
-                scale: self.s.scale,
-                active,
-                error: failed,
-                cursor_line: self.cursor_line,
-                counts: if has_steps { &self.counts.1 } else { &[] },
-                scroll_to_active: moved,
-            };
-            let mut action = None;
-            if self.s.palette {
-                action = view.palette(ui, &self.program, &mut self.interaction);
-                ui.separator();
-            }
-            egui::ScrollArea::both().auto_shrink(false).drag_to_scroll(false).show(ui, |ui| {
-                ui.add_space(6.0);
-                if let Some(a) = view.show(ui, &self.program, &mut self.interaction) {
-                    action = Some(a);
-                }
-            });
-            if let Some(a) = action {
-                self.apply(a);
-            }
-        });
-        egui::SidePanel::right("datos").default_width(width * 0.34).min_width(200.0).show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.strong("Datos");
-                if has_steps {
-                    ui.label(RichText::new(self.describe()).color(self.theme.acento));
-                }
-            });
-            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                ui.add_space(6.0);
-                self.data(ui);
-                ui.add_space(12.0);
-            });
-        });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(-2.0);
-            ui.strong("Código");
-            egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
-                let view = EditorView {
-                    theme: &self.theme,
-                    scale: self.s.scale,
-                    active,
-                    error: failed.or(self.broken_at.filter(|l| *l != self.cursor_line)),
-                    go_to: self.go_to.take(),
-                    scroll_to_active: moved,
-                };
-                let out = view.show(ui, &mut self.s.text);
-                self.cursor_line = out.cursor_line.unwrap_or(self.cursor_line);
-                if out.changed {
-                    self.text_changed(true);
-                }
-            });
-        });
+        let look = Look { active, failed, moved, t };
+        if self.s.stage {
+            egui::SidePanel::left("codigo_escena")
+                .default_width(width * 0.3)
+                .min_width(160.0)
+                .show(ctx, |ui| self.code_panel(ui, look));
+            egui::CentralPanel::default().show(ctx, |ui| self.data_panel(ui, look));
+        } else {
+            egui::SidePanel::left("bloques")
+                .default_width(width * 0.33)
+                .min_width(180.0)
+                .show(ctx, |ui| self.blocks_panel(ui, look));
+            egui::SidePanel::right("datos")
+                .default_width(width * 0.34)
+                .min_width(200.0)
+                .show(ctx, |ui| self.data_panel(ui, look));
+            egui::CentralPanel::default().show(ctx, |ui| self.code_panel(ui, look));
+        }
         self.files(ctx);
         self.confirm(ctx);
+    }
+}
+
+/// Qué línea resaltar y si hay que desplazarse hasta ella.
+#[derive(Clone, Copy)]
+struct Look {
+    active: Option<usize>,
+    failed: Option<usize>,
+    moved: bool,
+    /// Avance de la animación.
+    t: f32,
+}
+
+impl App {
+    fn blocks_panel(&mut self, ui: &mut Ui, look: Look) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.strong("Bloques");
+            ui.toggle_value(&mut self.s.palette, "➕ Crear").on_hover_text("Muestra los bloques que puedes agregar");
+            if ui.add_enabled(self.history.can_undo(), egui::Button::new("⟲")).on_hover_text("Deshacer (Ctrl+Z)").clicked() {
+                self.undo(false);
+            }
+            if ui.add_enabled(self.history.can_redo(), egui::Button::new("⟳")).on_hover_text("Rehacer (Ctrl+Y)").clicked() {
+                self.undo(true);
+            }
+        });
+        if let Some(l) = self.broken_at {
+            let m = format!("Código incompleto en la línea {l}. Complétalo para editar los bloques.");
+            ui.label(RichText::new(m).small().color(self.theme.acento));
+        }
+        let view = BlocksView {
+            src: &self.s.text,
+            editable: self.broken_at.is_none(),
+            theme: &self.theme,
+            scale: self.s.scale,
+            active: look.active,
+            error: look.failed,
+            cursor_line: self.cursor_line,
+            counts: if self.steps() > 0 { &self.counts.1 } else { &[] },
+            scroll_to_active: look.moved,
+        };
+        let mut action = None;
+        if self.s.palette {
+            action = view.palette(ui, &self.program, &mut self.interaction);
+            ui.separator();
+        }
+        egui::ScrollArea::both().auto_shrink(false).drag_to_scroll(false).show(ui, |ui| {
+            ui.add_space(6.0);
+            if let Some(a) = view.show(ui, &self.program, &mut self.interaction) {
+                action = Some(a);
+            }
+        });
+        if let Some(a) = action {
+            self.apply(a);
+        }
+    }
+
+    fn code_panel(&mut self, ui: &mut Ui, look: Look) {
+        ui.add_space(-2.0);
+        ui.strong("Código");
+        egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
+            let view = EditorView {
+                theme: &self.theme,
+                scale: self.s.scale,
+                active: look.active,
+                error: look.failed.or(self.broken_at.filter(|l| *l != self.cursor_line)),
+                go_to: self.go_to.take(),
+                scroll_to_active: look.moved,
+            };
+            let out = view.show(ui, &mut self.s.text);
+            self.cursor_line = out.cursor_line.unwrap_or(self.cursor_line);
+            if out.changed {
+                self.text_changed(true);
+            }
+        });
+    }
+
+    fn data_panel(&mut self, ui: &mut Ui, look: Look) {
+        ui.add_space(4.0);
+        let has_steps = self.steps() > 0;
+        if has_steps {
+            // Alto fijo: el dibujo no debe saltar cuando el texto cambia de largo.
+            let size = if self.s.stage { 20.0 } else { 14.5 } * self.s.scale;
+            let text = RichText::new(self.caption()).size(size).color(self.theme.acento);
+            let area = egui::vec2(ui.available_width(), size * 2.9);
+            ui.allocate_ui_with_layout(area, egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_min_size(area);
+                ui.add(egui::Label::new(text).wrap());
+            });
+            ui.separator();
+        }
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.add_space(4.0);
+            self.data(ui, look.t, look.moved);
+            ui.add_space(12.0);
+        });
     }
 }
 

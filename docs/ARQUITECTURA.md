@@ -11,6 +11,8 @@
 | `src/doc` | Convierte el texto en bloques (`blocks.rs`) y calcula qué casillas usa cada línea (`hints.rs`) |
 | `src/doc/edit.rs` | Mover, crear, borrar y editar bloques, como cambios en el texto |
 | `src/runner` | Lanza Python, recibe los pasos y explica errores. `motor.py` va dentro del ejecutable |
+| `src/runner/calls.rs` | Árbol de llamadas recursivas, a partir de la traza |
+| `src/narrate.rs` | La explicación en español de cada paso |
 | `src/viz` | Dibujos de datos, uno por archivo |
 | `src/views` | Paneles de la ventana |
 | `src/theme.rs` | Todos los colores |
@@ -31,11 +33,13 @@
 
 ## Agregar cosas
 
-**Un dibujo** (árbol, montículo, conjuntos disjuntos…): crea `src/viz/mio.rs`,
+**Un dibujo** (conjuntos disjuntos, tabla hash…): crea `src/viz/mio.rs`,
 implementa `Visualizer` y súmalo a `registry()` en `viz/mod.rs`.
 
-- `score`: 0 si no sirve para ese valor; gana el mayor. Hoy: grafo 90, matriz 80,
-  barras 60, casillas y tabla 40, texto 1. Desde 80 se muestra arriba.
+- `score`: 0 si no sirve para ese valor; gana el mayor. Hoy: grafo y nodos 90, montículo 85,
+  matriz 80, barras 60, casillas y tabla 40, texto 1. Desde 80 se muestra arriba.
+- Animación: `VarView::t` va de 0 a 1 en cada paso. Dibuja lo intermedio entre `before` y
+  `value`; no hace falta guardar nada.
 - `draw`: recibe `VarView`, con el valor actual, el anterior y los accesos de la línea.
 
 Los objetos de clases propias llegan como `Value::Obj` con su `id` y sus campos ya
@@ -71,5 +75,4 @@ app: protege esa cuenta con verificación en dos pasos.
 
 ## Pendiente
 
-- [ ] Etapa 4: árbol de recursión, árboles binarios, listas enlazadas y montículos
 - [ ] Ideas: comparar dos algoritmos, gráfica de crecimiento de pasos según n

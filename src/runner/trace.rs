@@ -63,6 +63,26 @@ impl Value {
         s
     }
 
+    /// Dato principal de un objeto, el que va dentro del círculo de un nodo.
+    pub fn object_label(&self) -> String {
+        const NAMES: &[&str] = &["valor", "dato", "clave", "value", "val", "key", "data", "info", "nombre", "v"];
+        let Value::Obj { c, f, .. } = self else { return self.text_max(12) };
+        let scalar = |v: &Value| v.is_scalar() && !matches!(v, Value::Ref { .. } | Value::Other { .. });
+        NAMES
+            .iter()
+            .find_map(|n| f.iter().find(|(k, v)| k.trim_start_matches('_') == *n && scalar(v)))
+            .or_else(|| f.iter().find(|(_, v)| matches!(v, Value::Num { .. } | Value::Str { .. })))
+            .map_or_else(|| c.clone(), |(_, v)| v.text_max(12))
+    }
+
+    /// Como se escribe en Python: los textos llevan comillas.
+    pub fn quoted(&self, max: usize) -> String {
+        match self {
+            Value::Str { .. } => format!("'{}'", self.text_max(max)),
+            _ => self.text_max(max),
+        }
+    }
+
     fn write(&self, s: &mut String, max: usize, depth: usize) {
         if s.len() > max * 4 {
             return;
@@ -191,6 +211,16 @@ impl Trace {
         self.var(step, top, name).or_else(|| self.var(step, 0, name))
     }
 
+    /// Una llamada con sus argumentos: `fib(n=3)`.
+    pub fn call_text(&self, step: usize, depth: usize) -> String {
+        let Some(f) = self.frame(step, depth) else { return String::new() };
+        let args: Vec<_> = f.vars[..f.args.min(f.vars.len())]
+            .iter()
+            .map(|(n, id)| format!("{n}={}", self.values[*id].quoted(16)))
+            .collect();
+        format!("{}({})", f.name, args.join(", "))
+    }
+
     pub fn output_at(&self, step: usize) -> &str {
         let n = self.steps.get(step).map_or(0, |s| s.out_len).min(self.output.len());
         self.output.get(..n).unwrap_or(&self.output)
@@ -216,15 +246,15 @@ impl Trace {
         c
     }
 
-    /// Resultado de una condición: compara la línea a la que se pasó después.
-    pub fn next_line_same_frame(&self, step: usize) -> Option<usize> {
+    /// Paso en que esta misma llamada sigue después de `step`: ahí ya se ve su efecto.
+    pub fn next_in_frame(&self, step: usize) -> Option<usize> {
         let depth = self.steps[step].frames.len();
-        for s in &self.steps[step + 1..] {
-            if s.frames.len() < depth || s.event == Event::End {
+        for (n, s) in self.steps.iter().enumerate().skip(step + 1) {
+            if s.frames.len() < depth {
                 return None;
             }
             if s.frames.len() == depth && s.event != Event::Call {
-                return Some(s.line);
+                return Some(n);
             }
         }
         None

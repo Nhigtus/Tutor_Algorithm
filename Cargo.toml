@@ -1,6 +1,6 @@
 [package]
 name = "tutor_algorithm"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 rust-version = "1.81"
 description = "IDE de Python para ver algoritmos: bloques, codigo y ejecucion paso a paso"

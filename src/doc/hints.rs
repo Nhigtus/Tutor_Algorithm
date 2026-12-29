@@ -156,10 +156,100 @@ fn index(n: Node, src: &str) -> Option<Index> {
     })
 }
 
+/// Escribe una expresión con los valores del momento: `nuevo < distancia[v]` → `3 < 4`.
+/// Las listas y lo que no se puede calcular se dejan como están.
+pub fn with_values<'a>(expr: &str, env: &impl Fn(&str) -> Option<&'a Value>) -> String {
+    let mut parser = tree_sitter::Parser::new();
+    if parser.set_language(&tree_sitter_python::LANGUAGE.into()).is_err() {
+        return expr.into();
+    }
+    let Some(tree) = parser.parse(expr, None) else { return expr.into() };
+    let mut out = String::new();
+    let mut at = 0;
+    replace_values(tree.root_node(), expr, env, &mut out, &mut at);
+    out.push_str(&expr[at..]);
+    out
+}
+
+fn replace_values<'a>(
+    n: Node,
+    src: &str,
+    env: &impl Fn(&str) -> Option<&'a Value>,
+    out: &mut String,
+    at: &mut usize,
+) {
+    let kind = n.kind();
+    // Dentro de estas hay variables propias que no existen afuera.
+    if kind.ends_with("_comprehension") || matches!(kind, "generator_expression" | "lambda" | "string") {
+        return;
+    }
+    if kind == "attribute" {
+        // En `torres[destino].pop` solo cambia lo que va entre corchetes.
+        if let Some(o) = n.child_by_field_name("object").filter(|o| o.kind() != "identifier") {
+            replace_values(o, src, env, out, at);
+        }
+        return;
+    }
+    if matches!(kind, "identifier" | "subscript" | "call") {
+        let value = index(n, src).and_then(|i| i.eval(env)).filter(Value::is_scalar);
+        if let Some(v) = value.filter(|v| !matches!(v, Value::Other { .. } | Value::Ref { .. })) {
+            out.push_str(&src[*at..n.start_byte()]);
+            out.push_str(&v.quoted(24));
+            *at = n.end_byte();
+            return;
+        }
+    }
+    let skip = match kind {
+        "call" => n.child_by_field_name("function").filter(|f| f.kind() == "identifier"),
+        "keyword_argument" => n.child_by_field_name("name"),
+        _ => None,
+    };
+    let mut c = n.walk();
+    for x in n.named_children(&mut c) {
+        if Some(x) != skip {
+            replace_values(x, src, env, out, at);
+        }
+    }
+}
+
+/// Valor de una expresión sencilla: variable, casilla o clave.
+pub fn value_of<'a>(expr: &str, env: &impl Fn(&str) -> Option<&'a Value>) -> Option<Value> {
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&tree_sitter_python::LANGUAGE.into()).ok()?;
+    let tree = parser.parse(expr, None)?;
+    let mut n = tree.root_node();
+    while matches!(n.kind(), "module" | "expression_statement") {
+        n = n.named_child(0)?;
+    }
+    index(n, expr)?.eval(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::doc::Program;
+
+    #[test]
+    fn sustituye_valores() {
+        let d = Value::Map { len: 1, i: vec![(Value::Str { v: "B".into() }, int(4))] };
+        let (n, v) = (int(3), Value::Str { v: "B".into() });
+        let l = Value::Seq { t: "list".into(), len: 2, i: vec![int(3), int(4)] };
+        let env = |x: &str| match x {
+            "nuevo" => Some(&n),
+            "v" => Some(&v),
+            "dist" => Some(&d),
+            "l" => Some(&l),
+            _ => None,
+        };
+        let f = |e: &str| with_values(e, &env);
+        assert_eq!(f("nuevo < dist[v]"), "3 < 4");
+        assert_eq!(f("(nuevo + 1) * len(l)"), "(3 + 1) * 2");
+        assert_eq!(f("v in l and not raro"), "'B' in l and not raro");
+        assert_eq!(f("min(l, key=nuevo)"), "min(l, key=3)");
+        assert_eq!(f("[nuevo for nuevo in l]"), "[nuevo for nuevo in l]");
+        assert_eq!(f("nodo.nuevo"), "nodo.nuevo");
+        assert_eq!(value_of("dist['B']", &env).unwrap().int(), Some(4));
+    }
 
     #[test]
     fn calcula_casillas() {

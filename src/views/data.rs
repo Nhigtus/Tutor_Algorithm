@@ -1,7 +1,9 @@
 //! Panel de datos: pila de llamadas y variables de cada función.
 
 use crate::doc::Program;
-use crate::runner::trace::{Event, FrameSnap, Trace, Value};
+use crate::runner::calls::CallTree;
+use crate::runner::trace::{Event, Trace, Value};
+use crate::viz::tree::node_ids;
 use crate::theme::Theme;
 use crate::viz::{VarView, Visualizer};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Ui};
@@ -17,33 +19,37 @@ pub struct DataView<'a> {
     pub theme: &'a Theme,
     pub scale: f32,
     pub visualizers: &'a [Box<dyn Visualizer>],
+    pub calls: &'a CallTree,
+    /// Avance de la animación del paso, de 0 a 1.
+    pub t: f32,
+    pub stage: bool,
+    pub moved: bool,
 }
 
 const MAX_WAITING: usize = 14;
 
 impl DataView<'_> {
-    pub fn show(&self, ui: &mut Ui, choices: &mut Choices) {
-        let step = &self.trace.steps[self.step];
-        let top = step.frames.len() - 1;
-        if let (Event::Return, Some(id)) = (step.event, step.returned) {
-            let v = &self.trace.values[id];
-            ui.label(
-                RichText::new(format!("Devuelve {}", v.text_max(60)))
-                    .size(15.0 * self.scale)
-                    .strong()
-                    .color(self.theme.acento),
-            );
+    /// Devuelve un paso si el usuario eligió ir a una llamada del árbol.
+    pub fn show(&self, ui: &mut Ui, choices: &mut Choices) -> Option<usize> {
+        let mut go = None;
+        if self.calls.calls.first().is_some_and(|c| c.start <= self.step) {
+            egui::CollapsingHeader::new(RichText::new("Árbol de llamadas").strong().size(13.0 * self.scale))
+                .default_open(true)
+                .show_unindented(ui, |ui| {
+                    go = super::calls::show(ui, self.calls, self.step, self.t, self.theme, self.scale, self.moved);
+                });
+            ui.add_space(6.0);
         }
+        let top = self.trace.steps[self.step].frames.len() - 1;
         self.frame(ui, top, choices, true);
         if top == 0 {
-            return;
+            return go;
         }
         if top > 1 {
             ui.add_space(6.0);
             ui.label(self.soft(format!("Llamadas en espera ({})", top - 1)));
             for d in (1..top).rev().take(MAX_WAITING) {
-                let f = self.trace.frame(self.step, d).unwrap();
-                egui::CollapsingHeader::new(RichText::new(self.title(f)).monospace().size(12.5 * self.scale))
+                egui::CollapsingHeader::new(RichText::new(self.title(d)).monospace().size(12.5 * self.scale))
                     .id_salt(("marco", d))
                     .show(ui, |ui| self.variables(ui, d, choices));
             }
@@ -53,26 +59,19 @@ impl DataView<'_> {
         }
         ui.add_space(6.0);
         self.frame(ui, 0, choices, false);
+        go
     }
 
     fn soft(&self, s: String) -> RichText {
         RichText::new(s).size(12.0 * self.scale).color(self.theme.texto_suave)
     }
 
-    fn title(&self, f: &FrameSnap) -> String {
-        if f.name.is_empty() {
-            return "Programa principal".into();
-        }
-        let args: Vec<_> = f.vars[..f.args.min(f.vars.len())]
-            .iter()
-            .map(|(n, id)| format!("{n}={}", self.trace.values[*id].text_max(16)))
-            .collect();
-        format!("{}({})", f.name, args.join(", "))
+    fn title(&self, depth: usize) -> String {
+        if depth == 0 { "Programa principal".into() } else { self.trace.call_text(self.step, depth) }
     }
 
     fn frame(&self, ui: &mut Ui, depth: usize, choices: &mut Choices, active: bool) {
         let t = self.theme;
-        let f = self.trace.frame(self.step, depth).unwrap();
         egui::Frame::new()
             .fill(t.fondo.into())
             .stroke((if active { 1.5 } else { 1.0 }, Color32::from(if active { t.acento } else { t.borde })))
@@ -80,7 +79,7 @@ impl DataView<'_> {
             .inner_margin(Margin::same(9))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let title = RichText::new(self.title(f)).monospace().size(13.0 * self.scale);
+                let title = RichText::new(self.title(depth)).monospace().size(13.0 * self.scale);
                 ui.add(egui::Label::new(if active { title.strong() } else { title.color(t.texto_suave) }).truncate());
                 ui.add_space(2.0);
                 self.variables(ui, depth, choices);
@@ -102,17 +101,29 @@ impl DataView<'_> {
         let before = |name: &str| prev.and_then(|p| self.trace.var(p, depth, name));
         let all = || f.vars.iter().map(|(n, id)| (n.as_str(), &self.trace.values[*id]));
 
+        // Si «actual» es un nodo que ya se ve dentro de «raiz», no se dibuja dos veces.
+        let linked: Vec<(&str, Vec<u32>)> = all().map(|(n, v)| (n, node_ids(v))).filter(|(_, i)| !i.is_empty()).collect();
+        let nested = |name: &str| {
+            let Some(me) = linked.iter().position(|(n, _)| *n == name) else { return false };
+            linked.iter().enumerate().any(|(k, (_, ids))| {
+                k != me && ids.contains(&linked[me].1[0]) && (ids[0] != linked[me].1[0] || k < me)
+            })
+        };
+        let small = |n: &str, v: &Value| v.is_scalar() || nested(n);
+
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-            for (name, v) in all().filter(|(_, v)| v.is_scalar()) {
+            for (name, v) in all().filter(|(n, v)| small(n, v)) {
                 let changed = prev.is_some() && before(name) != Some(v);
                 let (fill, ink): (Color32, Color32) = if changed {
                     (t.cambia.into(), Color32::from_rgb(28, 22, 8))
                 } else {
                     (t.casilla.into(), t.texto.into())
                 };
-                let quote = if matches!(v, Value::Str { .. }) { "'" } else { "" };
-                let text = format!("{name} = {quote}{}{quote}", v.text_max(40));
+                let text = match v {
+                    Value::Obj { c, .. } => format!("{name} → {c} {}", v.object_label()),
+                    v => format!("{name} = {}", v.quoted(40)),
+                };
                 let font = egui::FontId::monospace(13.0 * self.scale);
                 let g = ui.painter().layout_no_wrap(text, font, ink);
                 let (r, _) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 6.0), egui::Sense::hover());
@@ -124,9 +135,20 @@ impl DataView<'_> {
         let steps = &self.trace.steps[self.step];
         let active_name = self.trace.frame(self.step, steps.frames.len() - 1).map_or("", |f| &f.name);
         // Matrices y grafos primero: suelen ser el centro del algoritmo.
-        let mut big: Vec<_> = all().filter(|(_, v)| !v.is_scalar()).collect();
+        let mut big: Vec<_> = all().filter(|(n, v)| !small(n, v)).collect();
         big.sort_by_key(|(n, v)| !self.visualizers.iter().any(|d| d.score(n, v) >= 80));
+        // Lo que ya se dibujó en la función activa no se repite abajo.
+        let last = self.trace.steps[self.step].frames.len() - 1;
+        let shown: Vec<usize> = if depth == last {
+            vec![]
+        } else {
+            self.trace.frame(self.step, last).map(|f| f.vars.iter().map(|(_, id)| *id).collect()).unwrap_or_default()
+        };
         for (name, v) in big {
+            if f.vars.iter().any(|(n, id)| n == name && shown.contains(id)) {
+                ui.label(self.soft(format!("{name}: igual que arriba")));
+                continue;
+            }
             // La lista global «grafo» también se ilumina si la función activa la usa
             // y no tiene una variable propia con ese nombre.
             let visible = depth == steps.frames.len() - 1
@@ -148,6 +170,8 @@ impl DataView<'_> {
                 line: if steps.event == Event::Line { steps.line } else { 0 },
                 theme: t,
                 scale: self.scale,
+                t: self.t,
+                stage: self.stage,
             };
             ui.add_space(7.0);
             self.drawing(ui, &view, (f.name.clone(), name.to_string()), choices);

@@ -4,6 +4,7 @@ mod app;
 mod doc;
 mod examples;
 mod history;
+mod narrate;
 mod runner;
 mod theme;
 mod update;
@@ -22,10 +23,11 @@ pub struct Args {
     pub run: bool,
     pub step: Option<usize>,
     pub theme: Option<String>,
+    pub stage: bool,
 }
 
 impl Args {
-    /// tutor_algorithm [archivo.py] [--ejecutar] [--paso N] [--tema NOMBRE]
+    /// tutor_algorithm [archivo.py] [--ejecutar] [--paso N] [--tema NOMBRE] [--escena]
     fn read() -> Args {
         let mut a = Args::default();
         let mut it = std::env::args().skip(1);
@@ -33,6 +35,7 @@ impl Args {
             match x.as_str() {
                 "--ejecutar" => a.run = true,
                 "--paso" => a.step = it.next().and_then(|n| n.parse().ok()).map(|n: usize| n.saturating_sub(1)),
+                "--escena" => a.stage = true,
                 "--tema" => a.theme = it.next(),
                 _ => a.file = Some(x.into()),
             }

@@ -1,5 +1,15 @@
 # Cambios
 
+## 0.3.0
+
+- Vista «Escena» (F6): dibujos en grande y animados, para estudiar o exponer.
+- Cada paso se explica con sus valores: «¿nuevo < distancia[vecino] → 3 < 4? Sí».
+- Grafos: nodos en espera y visitados, arista que se revisa y mejor camino hasta el momento. Los nodos se pueden arrastrar.
+- Intercambios, inserciones y casillas leídas se ven moverse.
+- Árbol de llamadas recursivas; con un clic vas a esa llamada.
+- Árboles binarios, listas enlazadas y montículos.
+- Ejemplos nuevos: Torres de Hanoi, árbol de búsqueda, lista enlazada y heapsort.
+
 ## 0.2.0
 
 - La app ahora se llama Tutor_Algorithm.
