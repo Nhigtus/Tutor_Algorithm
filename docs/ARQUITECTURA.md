@@ -59,7 +59,8 @@ nodo es el de la gramática tree-sitter-python.
 1. Sube el número en `Cargo.toml` y ejecuta `cargo check` para actualizar `Cargo.lock`.
 2. Escribe qué cambió en `CAMBIOS.md`, bajo `## X.Y.Z`.
 3. Sube los cambios a `main` y espera a que *Actions* termine en verde.
-4. `git tag vX.Y.Z && git push origin vX.Y.Z`
+4. En GitHub: *Actions → Compilar → Run workflow*, marca **Publicar** y confirma.
+   Si ese número ya se publicó, el paso falla y no cambia nada.
 
 GitHub compila, prueba y publica. Las apps instaladas lo detectan al abrirse, comprueban
 el SHA-256 y se reemplazan. Si cambias el nombre de los archivos publicados, las apps
