@@ -68,19 +68,19 @@ impl CallTree {
         }
         let label = |c: &Raw| {
             let f = t.frame(c.step, c.depth).unwrap();
-            let args: Vec<String> = f
-                .vars
-                .iter()
-                .take(f.args)
-                .filter(|(n, _)| seen[&(c.name.as_str(), n.as_str())].len() > 1)
-                .map(|(n, id)| (n, &t.values[*id]))
-                // Estructuras grandes que cambian por dentro: solo si caben.
-                .filter(|(_, v)| match v {
-                    Value::Seq { i, .. } => i.len() <= 8 && i.iter().all(Value::is_scalar),
+            let changing = || {
+                let vars = f.vars.iter().take(f.args);
+                vars.filter(|(n, _)| seen[&(c.name.as_str(), n.as_str())].len() > 1).map(|(_, id)| &t.values[*id])
+            };
+            // Con `ordenar(lista, inicio, fin)` lo que distingue la llamada son los límites.
+            let plain = changing().any(|v| matches!(v, Value::Num { .. }));
+            let args: Vec<String> = changing()
+                .filter(|v| match v {
+                    Value::Seq { i, .. } => !plain && i.len() <= 8 && i.iter().all(Value::is_scalar),
                     Value::Map { .. } | Value::Other { .. } => false,
                     _ => true,
                 })
-                .map(|(_, v)| match v {
+                .map(|v| match v {
                     Value::Obj { .. } => v.object_label(),
                     v => v.quoted(26),
                 })
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn arbol_de_fibonacci() {
-        let (t, _) = run_blocking("def dos(): return 2\ndef fib(n, memo):\n    if n < dos():\n        return n\n    return fib(n-1, memo) + fib(n-2, memo)\nfib(4, 7)\n", &[]);
+        let (t, _) = run_blocking(crate::lang::Lang::Python, "def dos(): return 2\ndef fib(n, memo):\n    if n < dos():\n        return n\n    return fib(n-1, memo) + fib(n-2, memo)\nfib(4, 7)\n", &[]);
         let c = CallTree::build(&t);
         assert_eq!((c.calls.len(), c.roots.len()), (9, 1));
         assert_eq!(c.calls[0].label, "fib(4)");
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn soporta_errores_a_mitad() {
-        let (t, _) = run_blocking("def f(n):\n    if n == 0:\n        raise ValueError\n    f(n - 1)\ndef g(n):\n    try:\n        f(n)\n    except ValueError:\n        pass\ng(2)\ng(1)\n", &[]);
+        let (t, _) = run_blocking(crate::lang::Lang::Python, "def f(n):\n    if n == 0:\n        raise ValueError\n    f(n - 1)\ndef g(n):\n    try:\n        f(n)\n    except ValueError:\n        pass\ng(2)\ng(1)\n", &[]);
         let c = CallTree::build(&t);
         assert_eq!((c.calls.len(), c.roots.len()), (5, 2));
         assert!(c.calls.iter().all(|c| c.end.is_none()));
@@ -153,7 +153,7 @@ mod tests {
 
     #[test]
     fn sin_recursion_no_hay_arbol() {
-        let (t, _) = run_blocking("def f(n): return n\nf(1)\nf(2)\n", &[]);
+        let (t, _) = run_blocking(crate::lang::Lang::Python, "def f(n): return n\nf(1)\nf(2)\n", &[]);
         assert!(CallTree::build(&t).calls.is_empty());
     }
 }

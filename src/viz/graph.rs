@@ -11,52 +11,126 @@ struct Edge {
     weight: Option<String>,
 }
 
+const NAMES: &[&str] = &["graf", "graph", "ady", "adj", "red"];
+
+fn named(name: &str, words: &[&str]) -> bool {
+    let l = name.to_lowercase();
+    words.iter().any(|w| l.contains(w))
+}
+
+fn node(k: usize) -> Value {
+    Value::Num { v: k.to_string() }
+}
+
+fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Atom { v } => v == "True" || v == "true",
+        v => v.num().is_some_and(|n| n != 0.0),
+    }
+}
+
 /// Reconoce {nodo: [vecinos]}, {nodo: [(vecino, peso)]} y {nodo: {vecino: peso}}.
-fn read(v: &Value) -> Option<(Vec<&Value>, Vec<Edge>)> {
+/// Si el nombre lo sugiere, también matrices y listas de adyacencia.
+fn read(name: &str, v: &Value) -> Option<(Vec<Value>, Vec<Edge>)> {
+    if let Value::Seq { i, .. } = v {
+        return if named(name, NAMES) && (2..=40).contains(&i.len()) { rows(i) } else { None };
+    }
     let Value::Map { i, .. } = v else { return None };
     if i.len() < 2 || i.len() > 40 {
         return None;
     }
-    let nodes: Vec<&Value> = i.iter().map(|(k, _)| k).collect();
-    let find = |x: &Value| nodes.iter().position(|n| *n == x);
+    let nodes: Vec<Value> = i.iter().map(|(k, _)| k.clone()).collect();
     let mut edges = vec![];
-    for (from, (_, neighbours)) in i.iter().enumerate() {
-        match neighbours {
-            Value::Seq { i, .. } => {
-                for x in i {
-                    let (to, weight) = match (find(x), x) {
-                        (Some(to), _) => (to, None),
-                        (None, Value::Seq { i, .. }) if i.len() == 2 => match (find(&i[0]), find(&i[1])) {
-                            (Some(to), _) => (to, Some(i[1].text_max(8))),
-                            (None, Some(to)) => (to, Some(i[0].text_max(8))),
-                            _ => return None,
-                        },
+    for (from, (_, n)) in i.iter().enumerate() {
+        neighbours(from, n, &nodes, &mut edges)?;
+    }
+    (!edges.is_empty()).then_some((nodes, edges))
+}
+
+fn neighbours(from: usize, v: &Value, nodes: &[Value], edges: &mut Vec<Edge>) -> Option<()> {
+    let find = |x: &Value| nodes.iter().position(|n| n == x);
+    match v {
+        Value::Seq { i, .. } => {
+            for x in i {
+                let (to, weight) = match (find(x), x) {
+                    (Some(to), _) => (to, None),
+                    (None, Value::Seq { i, .. }) if i.len() == 2 => match (find(&i[0]), find(&i[1])) {
+                        (Some(to), _) => (to, Some(i[1].text_max(8))),
+                        (None, Some(to)) => (to, Some(i[0].text_max(8))),
                         _ => return None,
-                    };
-                    edges.push(Edge { from, to, weight });
-                }
+                    },
+                    _ => return None,
+                };
+                edges.push(Edge { from, to, weight });
             }
-            Value::Map { i, .. } => {
-                for (k, w) in i {
-                    edges.push(Edge { from, to: find(k)?, weight: Some(w.text_max(8)) });
-                }
+        }
+        Value::Map { i, .. } => {
+            for (k, w) in i {
+                edges.push(Edge { from, to: find(k)?, weight: Some(w.text_max(8)) });
             }
-            _ => return None,
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Un renglón por nodo: matriz de adyacencia, listas de vecinos o listas enlazadas.
+fn rows(i: &[Value]) -> Option<(Vec<Value>, Vec<Edge>)> {
+    let n = i.len();
+    let nodes: Vec<Value> = (0..n).map(node).collect();
+    let mut edges = vec![];
+    let cell = |x: &Value| x.num().is_some() || matches!(x, Value::Atom { v } if ["True", "False", "true", "false"].contains(&v.as_str()));
+    let square = i.iter().all(|r| r.items().is_some_and(|r| r.len() == n && r.iter().all(cell)));
+    if square {
+        let there = |x: &Value| truthy(x) && !matches!(x, Value::Num { v } if v == "INT_MAX") && x.num().is_none_or(f64::is_finite);
+        let cells = || i.iter().flat_map(|r| r.items().unwrap()).filter(|x| there(x));
+        let plain = cells().all(|x| x.num().is_none_or(|n| n == 1.0));
+        for (from, r) in i.iter().enumerate() {
+            for (to, x) in r.items().unwrap().iter().enumerate().filter(|(_, x)| there(x)) {
+                edges.push(Edge { from, to, weight: (!plain).then(|| x.text_max(8)) });
+            }
+        }
+    } else {
+        for (from, r) in i.iter().enumerate() {
+            match r {
+                Value::Seq { .. } => neighbours(from, r, &nodes, &mut edges)?,
+                r => chain(from, r, n, &mut edges)?,
+            }
         }
     }
     (!edges.is_empty()).then_some((nodes, edges))
+}
+
+/// Lista enlazada de vecinos, como `struct Arista { int destino; int peso; … }`.
+fn chain(from: usize, v: &Value, n: usize, edges: &mut Vec<Edge>) -> Option<()> {
+    let mut v = v;
+    loop {
+        let f = match v {
+            Value::Obj { f, .. } => f,
+            Value::Atom { .. } => return Some(()),
+            _ => return None,
+        };
+        let get = |words: &[&str]| f.iter().find(|(k, x)| named(k, words) && x.int().is_some()).map(|(_, x)| x);
+        let to = get(&["dest", "vert", "vecin", "nodo", "hacia", "id"]).or_else(|| f.iter().map(|(_, x)| x).find(|x| x.int().is_some()))?;
+        let to = usize::try_from(to.int()?).ok().filter(|t| *t < n)?;
+        edges.push(Edge { from, to, weight: get(&["peso", "cost", "dist", "weight"]).map(|w| w.text_max(8)) });
+        v = f.iter().map(|(_, x)| x).find(|x| matches!(x, Value::Obj { .. })).unwrap_or(&Value::Ref { id: 0 });
+        if matches!(v, Value::Ref { .. }) {
+            return Some(());
+        }
+    }
 }
 
 impl Visualizer for Graph {
     fn name(&self) -> &'static str {
         "Grafo"
     }
-    fn score(&self, _: &str, v: &Value) -> u8 {
-        if read(v).is_some() { 90 } else { 0 }
+    fn score(&self, name: &str, v: &Value) -> u8 {
+        if read(name, v).is_some() { 90 } else { 0 }
     }
 
     fn draw(&self, ui: &mut Ui, v: &VarView) {
-        let Some((nodes, edges)) = read(v.value) else { return };
+        let Some((nodes, edges)) = read(v.name, v.value) else { return };
         let t = v.theme;
         let n = nodes.len();
         let s = v.scale;
@@ -178,22 +252,24 @@ impl Visualizer for Graph {
         // Solo se explican los colores que están en uso.
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
-            let mut key = |on: bool, c: Color32, text: &str| {
+            let mut key = |on: bool, line: bool, c: Color32, text: &str| {
                 if on {
-                    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0) * s, egui::Sense::hover());
-                    ui.painter().circle_filled(r.center(), 5.0 * s, c);
+                    let (r, _) = ui.allocate_exact_size(vec2(if line { 18.0 } else { 10.0 }, 10.0) * s, egui::Sense::hover());
+                    if line {
+                        ui.painter().line_segment([r.left_center(), r.right_center()], (4.0 * s, c));
+                    } else {
+                        ui.painter().circle_filled(r.center(), 4.5 * s, c);
+                    }
                     ui.label(egui::RichText::new(text).size(11.5 * s).color(t.texto_suave));
-                    ui.add_space(6.0);
+                    ui.add_space(7.0);
                 }
             };
-            key(now.names.iter().any(|n| !n.is_empty()), t.acento.into(), "en uso");
-            key(now.waiting.contains(&true), mix(t.casilla, t.lee, 0.45), "en espera");
-            key(now.visited.contains(&true), t.visitado.into(), "visitado");
-            if now.path.contains(&true) {
-                key(true, t.visitado.into(), "línea gruesa: mejor camino hasta ahora");
-            }
+            key(now.names.iter().any(|n| !n.is_empty()), false, t.acento.into(), "en uso");
+            key(now.waiting.contains(&true), false, mix(t.casilla, t.lee, 0.45), "en espera");
+            key(now.visited.contains(&true), false, t.visitado.into(), "visitado");
+            key(now.path.contains(&true), true, t.visitado.into(), "mejor camino hasta ahora");
             if let [(name, _)] = &now.notes[..] {
-                key(true, t.lee.into(), &format!("bajo cada nodo: {name}"));
+                key(true, false, t.lee.into(), &format!("{name}, bajo cada nodo"));
             }
         });
     }
@@ -213,29 +289,36 @@ struct Status {
 }
 
 impl Status {
-    fn at(v: &VarView, step: usize, nodes: &[&Value], edges: &[Edge]) -> Status {
-        let top = v.trace.steps[step].frames.len() - 1;
-        let vars: Vec<(&str, &Value)> = v
-            .trace
-            .frame(step, top)
-            .map(|f| f.vars.iter().map(|(n, id)| (n.as_str(), &v.trace.values[*id])).collect())
-            .unwrap_or_default();
-        let named = |name: &str, words: &[&str]| {
-            let l = name.to_lowercase();
-            words.iter().any(|w| l.contains(w))
+    fn at(v: &VarView, step: usize, nodes: &[Value], edges: &[Edge]) -> Status {
+        let n = nodes.len();
+        let vars = v.scope(step);
+        // ¿Los nodos son 0, 1, 2…? Entonces un arreglo del mismo largo guarda un dato por nodo.
+        let numbered = nodes.iter().enumerate().all(|(k, x)| *x == node(k));
+        let per_node = |val: &Value| numbered && matches!(val, Value::Seq { i, .. } if i.len() == n);
+        let of = |val: &Value, k: usize| match val {
+            Value::Map { i, .. } => i.iter().find(|(q, _)| *q == nodes[k]).map(|(_, y)| y.clone()),
+            Value::Seq { i, .. } if per_node(val) => i.get(k).cloned(),
+            _ => None,
         };
-        let holds = |val: &Value, x: &Value| match val {
+        let flags = |val: &Value| {
+            per_node(val)
+                && val.items().unwrap().iter().all(|x| {
+                    matches!(x, Value::Atom { v } if v != "None" && v != "NULL") || matches!(x, Value::Num { v } if v == "0" || v == "1")
+                })
+        };
+        let holds = |val: &Value, k: usize| match val {
+            Value::Seq { i, .. } if flags(val) => truthy(&i[k]),
             Value::Seq { i, .. } => {
-                i.iter().any(|q| q == x || q.items().is_some_and(|q| q.contains(x)))
+                i.iter().any(|q| *q == nodes[k] || q.items().is_some_and(|q| q.contains(&nodes[k])))
             }
             Value::Map { i, .. } => {
-                i.iter().any(|(k, on)| k == x && !matches!(on, Value::Atom { v } if v != "True"))
+                i.iter().any(|(q, on)| *q == nodes[k] && !matches!(on, Value::Atom { v } if v != "True"))
             }
             _ => false,
         };
-        let any = |words: &[&str], x: &Value| vars.iter().any(|(n, val)| named(n, words) && holds(val, x));
-        let is_index = |name: &str| {
-            v.accesses.iter().any(|a| matches!(a.dims.first(), Some(Index::Var(m)) if m == name))
+        let any = |words: &[&str], k: usize| vars.iter().any(|(m, val)| named(m, words) && holds(val, k));
+        let is_index = |name: &str, dim: usize| {
+            v.accesses.iter().any(|a| matches!(a.dims.get(dim), Some(Index::Var(m)) if m == name))
         };
         // Un entero cualquiera puede coincidir con un nodo: solo cuentan las
         // variables que la función usa como índice de este grafo, y los textos.
@@ -243,32 +326,40 @@ impl Status {
             .iter()
             .map(|x| {
                 vars.iter()
-                    .filter(|(n, val)| val == x && (matches!(val, Value::Str { .. }) || is_index(n) || is_neighbour(n)))
-                    .map(|(n, _)| n.to_string())
+                    .filter(|(m, val)| {
+                        *val == x
+                            && (matches!(val, Value::Str { .. }) || is_index(m, 0) || is_index(m, 1) || is_neighbour(m))
+                    })
+                    .map(|(m, _)| m.to_string())
                     .collect()
             })
             .collect();
         let hot = edges
             .iter()
-            .map(|e| names[e.from].iter().any(|n| is_index(n)) && !names[e.to].is_empty())
+            .map(|e| {
+                let to = names[e.to].iter().any(|m| !is_index(m, 0) || is_index(m, 1) || names[e.from].len() > 1);
+                names[e.from].iter().any(|m| is_index(m, 0)) && !names[e.to].is_empty() && (to || !numbered)
+            })
             .collect();
 
         const PARENT: &[&str] = &["previo", "prev", "padre", "parent", "anterior", "pred", "viene"];
-        let map_of = |val: &Value, x: &Value| match val {
-            Value::Map { i, .. } => i.iter().find(|(k, _)| k == x).map(|(_, y)| y.clone()),
-            _ => None,
+        const NOTES: &[&str] = &["dist", "cost", "nivel", "color", "grado", "orden", "clave", "key", "peso"];
+        let keyed = |val: &Value| {
+            per_node(val) || matches!(val, Value::Map { i, .. } if !i.is_empty() && i.iter().all(|(k, _)| nodes.contains(k)))
         };
-        let parents = vars.iter().find(|(n, val)| {
-            named(n, PARENT) && matches!(val, Value::Map { i, .. } if i.iter().all(|(k, _)| nodes.contains(&k)))
-        });
-        // Diccionarios con un dato simple por nodo: distancias, colores, niveles…
+        let parents = vars.iter().find(|(m, val)| named(m, PARENT) && keyed(val));
+        // Un dato simple por nodo: distancias, colores, niveles…
         let notes: Vec<(&str, &Value)> = vars
             .iter()
-            .filter(|(n, val)| {
-                *n != v.name
-                    && !named(n, PARENT)
-                    && matches!(val, Value::Map { i, .. }
-                        if !i.is_empty() && i.iter().all(|(k, x)| nodes.contains(&k) && x.is_scalar()))
+            .filter(|(m, val)| {
+                *m != v.name
+                    && !named(m, PARENT)
+                    && keyed(val)
+                    && match val {
+                        Value::Map { i, .. } => i.iter().all(|(_, x)| x.is_scalar()),
+                        Value::Seq { i, .. } => named(m, NOTES) && i.iter().all(Value::is_scalar),
+                        _ => false,
+                    }
             })
             .take(2)
             .copied()
@@ -276,28 +367,29 @@ impl Status {
         let path = edges
             .iter()
             .map(|e| match (parents, notes.first()) {
-                (Some((_, p)), _) => map_of(p, nodes[e.to]).as_ref() == Some(nodes[e.from]),
+                (Some((_, p)), _) => of(p, e.to).as_ref() == Some(&nodes[e.from]),
                 (None, Some((_, d))) => {
-                    let get = |k: usize| map_of(d, nodes[k])?.num().filter(|x| x.is_finite());
+                    let get = |k: usize| of(d, k)?.num().filter(|x| x.is_finite() && *x < i32::MAX as f64);
                     let w = e.weight.as_ref().and_then(|w| w.parse::<f64>().ok());
                     matches!((get(e.from), w, get(e.to)), (Some(a), Some(w), Some(b)) if (a + w - b).abs() < 1e-9)
                 }
                 _ => false,
             })
             .collect();
+        let short = |x: Value| match x.text_max(8).as_str() {
+            "?" => None,
+            "INT_MAX" => Some("∞".to_string()),
+            t => Some(t.to_string()),
+        };
         Status {
-            visited: nodes.iter().map(|x| any(&["visit", "visto", "seen", "cerrad", "proces"], x)).collect(),
-            waiting: nodes
-                .iter()
-                .map(|x| any(&["cola", "pila", "queue", "stack", "heap", "front", "pend", "abiert", "montic"], x))
+            visited: (0..n).map(|k| any(&["visit", "visto", "seen", "cerrad", "proces"], k)).collect(),
+            waiting: (0..n)
+                .map(|k| any(&["cola", "pila", "queue", "stack", "heap", "front", "pend", "abiert", "montic"], k))
                 .collect(),
             names,
             hot,
             path,
-            notes: notes
-                .iter()
-                .map(|(n, d)| (n.to_string(), nodes.iter().map(|x| map_of(d, x).map(|y| y.text_max(8))).collect()))
-                .collect(),
+            notes: notes.iter().map(|(m, d)| (m.to_string(), (0..n).map(|k| of(d, k).and_then(short)).collect())).collect(),
         }
     }
 }
@@ -353,7 +445,7 @@ mod tests {
     use crate::runner::run_blocking;
 
     fn best(src: &str) -> &'static str {
-        let (t, _) = run_blocking(src, &[]);
+        let (t, _) = run_blocking(crate::lang::Lang::Python, src, &[]);
         let v = t.lookup(t.steps.len() - 1, "x").unwrap();
         let r = registry();
         r.iter().max_by_key(|d| d.score("x", v)).unwrap().name()
@@ -374,6 +466,15 @@ mod tests {
     }
 
     #[test]
+    fn grafos_en_c() {
+        let src = "#include <stdlib.h>\nstruct A { int destino, peso; struct A *sig; };\nstruct A *ady[3];\nint main() {\n    struct A *a = malloc(sizeof *a);\n    a->destino = 2; a->peso = 7; a->sig = NULL;\n    ady[0] = a;\n    free(a);\n    ady[0] = NULL;\n    return 0;\n}";
+        let (t, _) = run_blocking(crate::lang::Lang::C, src, &[]);
+        let step = t.steps.iter().position(|s| s.line == 8).unwrap();
+        let (n, e) = read("ady", t.lookup(step, "ady").unwrap()).unwrap();
+        assert_eq!((n.len(), e.len(), e[0].to, e[0].weight.as_deref()), (3, 1, 2, Some("7")));
+    }
+
+    #[test]
     fn elige_el_dibujo_correcto() {
         assert_eq!(best("x = {'A': [('B', 4)], 'B': []}"), "Grafo");
         assert_eq!(best("x = {1: [2], 2: [1]}"), "Grafo");
@@ -383,5 +484,9 @@ mod tests {
         assert_eq!(best("x = [(0, 1), (2, 3)]"), "Casillas");
         assert_eq!(best("x = [3, 1, 2]"), "Barras");
         assert_eq!(best("x = []"), "Casillas");
+        let (t, _) = run_blocking(crate::lang::Lang::Python, "g = [[0, 4], [0, 0]]\nl = [[1, 2], [2], []]", &[]);
+        let v = |n: &str| t.lookup(t.steps.len() - 1, n).unwrap();
+        assert_eq!((Graph.score("grafo", v("g")), Graph.score("tabla", v("g"))), (90, 0));
+        assert_eq!(read("adyacencia", v("l")).unwrap().1.len(), 3);
     }
 }

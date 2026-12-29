@@ -4,6 +4,7 @@
 //! la edición visual cambia solo ese trozo, sin tocar comentarios ni formato del resto.
 
 use super::hints::{self, Access};
+use crate::lang::Lang;
 use std::ops::Range;
 use tree_sitter::{Node, Parser};
 
@@ -34,6 +35,10 @@ pub struct Section {
     /// Líneas del encabezado, contando desde 1.
     pub lines: Range<usize>,
     pub body: Vec<Block>,
+    /// Se pueden sacar y meter bloques. Falso en C si el cuerpo no tiene llaves.
+    pub free: bool,
+    /// En C, desde «{» hasta después de «}».
+    pub braces: Option<Range<usize>>,
 }
 
 #[derive(Clone, Debug)]
@@ -49,6 +54,7 @@ pub struct Block {
 
 #[derive(Clone, Debug, Default)]
 pub struct Program {
+    pub lang: Lang,
     pub blocks: Vec<Block>,
     pub accesses: Vec<Access>,
     /// Renglones (desde 0) que están dentro de un texto """…""": su sangría no se toca.
@@ -57,7 +63,10 @@ pub struct Program {
 
 impl Program {
     /// Devuelve la línea del primer error si el código está incompleto.
-    pub fn parse(src: &str) -> Result<Program, usize> {
+    pub fn parse(lang: Lang, src: &str) -> Result<Program, usize> {
+        if lang == Lang::C {
+            return super::c::parse(src);
+        }
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_python::LANGUAGE.into())
@@ -68,7 +77,7 @@ impl Program {
             return Err(first_error(root).unwrap_or(1));
         }
         let b = Builder { src };
-        Ok(Program { blocks: b.body(root), accesses: hints::collect(root, src), raw_rows: raw_rows(root) })
+        Ok(Program { lang, blocks: b.body(root), accesses: hints::collect(root, src), raw_rows: raw_rows(root) })
     }
 
     pub fn block_at(&self, r: &Range<usize>) -> Option<&Block> {
@@ -120,7 +129,7 @@ fn raw_rows(n: Node) -> Vec<usize> {
     rows
 }
 
-fn first_error(n: Node) -> Option<usize> {
+pub fn first_error(n: Node) -> Option<usize> {
     if n.is_error() || n.is_missing() {
         return Some(n.start_position().row + 1);
     }
@@ -129,7 +138,7 @@ fn first_error(n: Node) -> Option<usize> {
     found
 }
 
-fn lines(n: Node) -> Range<usize> {
+pub fn lines(n: Node) -> Range<usize> {
     n.start_position().row + 1..n.end_position().row + 2
 }
 
@@ -179,7 +188,8 @@ impl Builder<'_> {
     fn section(&self, n: Node, header: Vec<Part>, body: Option<Node>) -> Section {
         let start = n.start_position().row + 1;
         let end = body.map_or(start + 1, |b| (b.start_position().row + 1).max(start + 1));
-        Section { header, lines: start..end, body: body.map(|b| self.body(b)).unwrap_or_default() }
+        let body = body.map(|b| self.body(b)).unwrap_or_default();
+        Section { header, lines: start..end, body, free: true, braces: None }
     }
 
     /// Ramas «elif», «else», «except» y «finally».
@@ -359,7 +369,7 @@ mod tests {
     #[test]
     fn estructura_y_rangos() {
         let src = "# hola\ndef f(a, b=2):\n    if a > b:  # nota\n        return a\n    elif a == b:\n        pass\n    else:\n        print(a, 'ñ')\n";
-        let p = Program::parse(src).unwrap();
+        let p = Program::parse(Lang::Python, src).unwrap();
         assert_eq!(p.blocks.len(), 2);
         let f = &p.blocks[1].sections[0];
         assert_eq!(f.lines, 2..3);
@@ -374,8 +384,8 @@ mod tests {
 
     #[test]
     fn incompleto_da_linea() {
-        assert_eq!(Program::parse("x = 1\ny = (2\n").unwrap_err(), 2);
-        assert!(Program::parse("").is_ok());
+        assert_eq!(Program::parse(Lang::Python, "x = 1\ny = (2\n").unwrap_err(), 2);
+        assert!(Program::parse(Lang::Python, "").is_ok());
     }
 
     #[test]
@@ -387,7 +397,7 @@ mod tests {
             }
         }
         for e in crate::examples::ALL {
-            walk(&Program::parse(e.source).unwrap().blocks, e.name);
+            walk(&Program::parse(e.lang, e.source).unwrap().blocks, e.name);
         }
     }
 }

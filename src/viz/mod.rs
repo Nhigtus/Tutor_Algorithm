@@ -1,10 +1,11 @@
 //! Dibujos de datos. Cada uno es un `Visualizer` independiente.
 //!
-//! Para agregar uno nuevo (conjuntos disjuntos, tablas hash…):
+//! Para agregar uno nuevo (conjuntos disjuntos, árboles B…):
 //!   1. crea un archivo aquí e implementa `Visualizer`;
 //!   2. súmalo a `registry()`.
 //! La app lo elegirá sola cuando su `score` sea el mayor.
 
+mod buckets;
 mod cells;
 mod graph;
 mod matrix;
@@ -39,9 +40,34 @@ pub struct VarView<'a> {
 }
 
 impl<'a> VarView<'a> {
+    /// Función desde la que se mira esta variable: la suya, o la activa si es global.
+    fn home(&self, step: usize) -> usize {
+        let top = self.trace.steps[step].frames.len() - 1;
+        if self.depth == 0 { top } else { self.depth.min(top) }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&'a Value> {
+        let d = self.home(self.step);
+        self.trace.var(self.step, d, name).or_else(|| self.trace.var(self.step, 0, name))
+    }
+
+    /// Variables que pueden decir algo de esta: las de la función activa y las de la suya.
+    pub fn scope(&self, step: usize) -> Vec<(&'a str, &'a Value)> {
+        let top = self.trace.steps[step].frames.len() - 1;
+        let mut out: Vec<(&str, &Value)> = vec![];
+        for d in [top, self.home(step), 0] {
+            for (n, id) in self.trace.frame(step, d).iter().flat_map(|f| &f.vars) {
+                if !out.iter().any(|(m, _)| m == n) {
+                    out.push((n, &self.trace.values[*id]));
+                }
+            }
+        }
+        out
+    }
+
     /// Posiciones que usa la línea actual, ya calculadas: (índices, ¿escribe?).
     pub fn current(&self) -> Vec<(Vec<Value>, bool)> {
-        let env = |n: &str| self.trace.lookup(self.step, n);
+        let env = |n: &str| self.lookup(n);
         self.accesses
             .iter()
             .filter(|a| a.line == self.line)
@@ -57,7 +83,7 @@ impl<'a> VarView<'a> {
         for a in &self.accesses {
             if let Some(Index::Var(n)) = a.dims.get(dim) {
                 if out.iter().all(|(m, _)| m != n) {
-                    if let Some(v) = self.trace.lookup(self.step, n).and_then(Value::int) {
+                    if let Some(v) = self.lookup(n).and_then(Value::int) {
                         out.push((n.clone(), v));
                     }
                 }
@@ -87,6 +113,7 @@ pub fn registry() -> Vec<Box<dyn Visualizer>> {
         Box::new(graph::Graph),
         Box::new(tree::Nodes),
         Box::new(tree::Heap),
+        Box::new(buckets::Buckets),
         Box::new(table::Table),
         Box::new(table::Text),
     ]

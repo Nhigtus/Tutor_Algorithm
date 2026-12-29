@@ -3,13 +3,18 @@
 
 use serde::Deserialize;
 
-#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 #[serde(tag = "k")]
 pub enum Value {
     #[serde(rename = "n")]
     Num { v: String },
     #[serde(rename = "s")]
-    Str { v: String },
+    Str {
+        v: String,
+        /// Texto de C, que va entre comillas dobles; las simples son para un char.
+        #[serde(default)]
+        d: bool,
+    },
     /// None, True, False y recortes.
     #[serde(rename = "a")]
     Atom { v: String },
@@ -27,17 +32,26 @@ pub enum Value {
     Other { v: String },
 }
 
+/// Límites de C que se muestran por su nombre.
+fn limit(v: &str) -> Option<i64> {
+    match v {
+        "INT_MAX" => Some(i32::MAX as i64),
+        "INT_MIN" => Some(i32::MIN as i64),
+        _ => None,
+    }
+}
+
 impl Value {
     pub fn num(&self) -> Option<f64> {
         match self {
-            Value::Num { v } => v.parse().ok(),
+            Value::Num { v } => limit(v).map(|n| n as f64).or_else(|| v.parse().ok()),
             _ => None,
         }
     }
 
     pub fn int(&self) -> Option<i64> {
         match self {
-            Value::Num { v } => v.parse().ok(),
+            Value::Num { v } => limit(v).or_else(|| v.parse().ok()),
             _ => None,
         }
     }
@@ -75,9 +89,21 @@ impl Value {
             .map_or_else(|| c.clone(), |(_, v)| v.text_max(12))
     }
 
-    /// Como se escribe en Python: los textos llevan comillas.
+    /// Corto y legible para las explicaciones: un nodo se nombra por su dato.
+    pub fn brief(&self, max: usize) -> String {
+        match self {
+            Value::Obj { c, .. } => {
+                let l = self.object_label();
+                if l == *c { l } else { format!("{c} {l}") }
+            }
+            _ => self.quoted(max),
+        }
+    }
+
+    /// Como se escribe en el código: los textos llevan comillas.
     pub fn quoted(&self, max: usize) -> String {
         match self {
+            Value::Str { d: true, .. } => format!("\"{}\"", self.text_max(max)),
             Value::Str { .. } => format!("'{}'", self.text_max(max)),
             _ => self.text_max(max),
         }
@@ -104,8 +130,11 @@ impl Value {
                 v => v,
             }),
             Value::Atom { v } | Value::Other { v } => s.push_str(v),
-            Value::Str { v } if depth == 0 => s.push_str(&v.replace('\n', "\\n")),
-            Value::Str { v } => s.push_str(&format!("'{}'", v.replace('\n', "\\n"))),
+            Value::Str { v, .. } if depth == 0 => s.push_str(&v.replace('\n', "\\n")),
+            Value::Str { v, d } => {
+                let q = if *d { '"' } else { '\'' };
+                s.push_str(&format!("{q}{}{q}", v.replace('\n', "\\n")));
+            }
             Value::Seq { t, i, .. } => match t.as_str() {
                 "tuple" => list(s, i, "(", ")"),
                 "set" => list(s, i, "{", "}"),
@@ -141,7 +170,7 @@ impl Value {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FrameSnap {
     /// Nombre de la función; vacío para el programa principal.
     #[serde(rename = "n")]
@@ -193,6 +222,8 @@ pub struct Trace {
     pub steps: Vec<Step>,
     pub output: String,
     pub error: Option<ErrorInfo>,
+    /// Aviso al terminar, como memoria sin liberar.
+    pub notice: Option<String>,
 }
 
 impl Trace {
@@ -216,7 +247,7 @@ impl Trace {
         let Some(f) = self.frame(step, depth) else { return String::new() };
         let args: Vec<_> = f.vars[..f.args.min(f.vars.len())]
             .iter()
-            .map(|(n, id)| format!("{n}={}", self.values[*id].quoted(16)))
+            .map(|(n, id)| format!("{n}={}", self.values[*id].brief(16)))
             .collect();
         format!("{}({})", f.name, args.join(", "))
     }

@@ -1,5 +1,6 @@
 //! Editor de código: números de línea, colores y sangría automática.
 
+use crate::lang::Lang;
 use crate::theme::Theme;
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use eframe::egui::{self, pos2, vec2, Color32, FontId, Key, Modifiers, Rect, Shape, TextEdit, Ui};
@@ -7,6 +8,7 @@ use eframe::egui::{self, pos2, vec2, Color32, FontId, Key, Modifiers, Rect, Shap
 const ID: &str = "editor";
 
 pub struct EditorView<'a> {
+    pub lang: Lang,
     pub theme: &'a Theme,
     pub scale: f32,
     pub active: Option<usize>,
@@ -29,17 +31,18 @@ impl EditorView<'_> {
             set_cursor(ui, id, at, at);
             ui.memory_mut(|m| m.request_focus(id));
         }
-        let mut changed = ui.memory(|m| m.has_focus(id)) && keys(ui, id, text);
+        let mut changed = ui.memory(|m| m.has_focus(id)) && keys(ui, self.lang, id, text);
 
         let font = FontId::monospace(14.0 * self.scale);
         let digits = text.split('\n').count().to_string().len().max(2);
         let char_w = ui.fonts(|f| f.glyph_width(&font, '0'));
         let gutter = char_w * digits as f32 + 18.0;
-        let theme = self.theme;
+        let (theme, lang) = (self.theme, self.lang);
         let mut layouter = |ui: &Ui, s: &str, _wrap: f32| {
-            let job = highlight(s, &font, theme);
+            let job = highlight(lang, s, &font, theme);
             ui.fonts(|f| f.layout_job(job))
         };
+        let rows = (ui.available_height() / ui.fonts(|f| f.row_height(&font))) as usize;
         let under = ui.painter().add(Shape::Noop);
         let out = ui
             .horizontal_top(|ui| {
@@ -50,7 +53,7 @@ impl EditorView<'_> {
                     .frame(false)
                     .lock_focus(true)
                     .desired_width(f32::INFINITY)
-                    .desired_rows((ui.available_height() / (font.size * 1.3)) as usize)
+                    .desired_rows(rows.saturating_sub(1))
                     .layouter(&mut layouter)
                     .show(ui)
             })
@@ -107,8 +110,8 @@ fn set_cursor(ui: &Ui, id: egui::Id, a: usize, b: usize) {
     st.store(ui.ctx(), id);
 }
 
-/// Tab, Mayús+Tab, Enter y Retroceso pensados para Python.
-fn keys(ui: &mut Ui, id: egui::Id, text: &mut String) -> bool {
+/// Tab, Mayús+Tab, Enter y Retroceso que respetan la sangría.
+fn keys(ui: &mut Ui, lang: Lang, id: egui::Id, text: &mut String) -> bool {
     let Some(range) = TextEdit::load_state(ui.ctx(), id).and_then(|s| s.cursor.char_range()) else {
         return false;
     };
@@ -119,9 +122,12 @@ fn keys(ui: &mut Ui, id: egui::Id, text: &mut String) -> bool {
     } else if take(Modifiers::NONE, Key::Tab) {
         Some(edit::indent(text, a, b, true))
     } else if take(Modifiers::NONE, Key::Enter) {
-        Some(edit::newline(text, a, b))
+        Some(edit::newline(lang, text, a, b))
     } else if a == b && edit::spaces_before(text, a) >= 4 && take(Modifiers::NONE, Key::Backspace) {
         Some(edit::replace(text, a - 4, a, ""))
+    } else if lang == Lang::C && a == b && edit::spaces_before(text, a) >= 4 && typed(ui, "}") {
+        // La llave que cierra vuelve a la altura de la que abre.
+        Some(edit::replace(text, a - 4, a, "}"))
     } else {
         None
     };
@@ -130,8 +136,19 @@ fn keys(ui: &mut Ui, id: egui::Id, text: &mut String) -> bool {
     true
 }
 
+/// ¿Se acaba de escribir justo eso? Si es así, se retira para manejarlo aparte.
+fn typed(ui: &Ui, what: &str) -> bool {
+    ui.input_mut(|i| {
+        let n = i.events.len();
+        i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t == what));
+        i.events.len() < n
+    })
+}
+
 /// Cambios de texto puros, con posiciones en caracteres. Devuelven la selección final.
 mod edit {
+    use crate::lang::Lang;
+
     fn byte(t: &str, c: usize) -> usize {
         t.char_indices().nth(c).map_or(t.len(), |(b, _)| b)
     }
@@ -153,11 +170,22 @@ mod edit {
         if line.chars().all(|c| c == ' ') { line.len() } else { 0 }
     }
 
-    pub fn newline(t: &mut String, a: usize, b: usize) -> (usize, usize) {
+    pub fn newline(lang: Lang, t: &mut String, a: usize, b: usize) -> (usize, usize) {
         let line = &t[byte(t, line_start(t, a))..byte(t, a)];
         let mut pad: String = line.chars().take_while(|c| *c == ' ').collect();
-        let code = line.split(" #").next().unwrap_or("").trim();
-        if code.ends_with(':') {
+        let mark = if lang == Lang::C { " //" } else { " #" };
+        let code = line.split(mark).next().unwrap_or("").trim();
+        if lang == Lang::C {
+            // Entre dos llaves recién abiertas, cada una queda en su renglón.
+            if code.ends_with('{') && t[byte(t, b)..].starts_with('}') {
+                let (at, _) = replace(t, a, b, &format!("\n{pad}    "));
+                replace(t, at, at, &format!("\n{pad}"));
+                return (at, at);
+            }
+            if code.ends_with('{') || code.ends_with(':') {
+                pad.push_str("    ");
+            }
+        } else if code.ends_with(':') {
             pad.push_str("    ");
         } else if ["return", "break", "continue", "pass", "raise"]
             .iter()
@@ -199,16 +227,19 @@ mod edit {
         #[test]
         fn sangria() {
             let mut t = "if ñ:".to_string();
-            assert_eq!(newline(&mut t, 5, 5), (10, 10));
+            assert_eq!(newline(Lang::Python, &mut t, 5, 5), (10, 10));
             assert_eq!(t, "if ñ:\n    ");
             assert_eq!(spaces_before(&t, 10), 4);
             t.push_str("return 1");
-            assert_eq!(newline(&mut t, 18, 18), (19, 19));
+            assert_eq!(newline(Lang::Python, &mut t, 18, 18), (19, 19));
             let mut t = "a\nb\n\nc".to_string();
             indent(&mut t, 0, 3, true);
             assert_eq!(t, "    a\n    b\n\nc");
             indent(&mut t, 0, 9, false);
             assert_eq!(t, "a\nb\n\nc");
+            let mut t = "if (x) {}".to_string();
+            assert_eq!(newline(Lang::C, &mut t, 8, 8), (13, 13));
+            assert_eq!(t, "if (x) {\n    \n}");
         }
     }
 }
@@ -220,21 +251,35 @@ const KEYWORDS: &[&str] = &[
     "True", "False",
 ];
 
-fn highlight(src: &str, font: &FontId, t: &Theme) -> LayoutJob {
+const C_KEYWORDS: &[&str] = &[
+    "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern",
+    "float", "for", "goto", "if", "inline", "int", "long", "register", "return", "short", "signed", "sizeof", "static",
+    "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "bool", "true", "false", "NULL",
+    "size_t",
+];
+
+fn highlight(lang: Lang, src: &str, font: &FontId, t: &Theme) -> LayoutJob {
     let mut job = LayoutJob::default();
     let mut put = |s: &str, c: Color32| job.append(s, 0.0, TextFormat::simple(font.clone(), c));
+    let c_lang = lang == Lang::C;
+    let words = if c_lang { C_KEYWORDS } else { KEYWORDS };
     let mut rest = src;
     while let Some(c) = rest.chars().next() {
         let until = |f: &dyn Fn(char) -> bool| rest.find(f).unwrap_or(rest.len());
-        let (n, color) = if c == '#' {
+        let (n, color) = if c == '#' && c_lang {
+            // `#include`, `#define`: solo la palabra; el resto se colorea normal.
+            (1 + rest[1..].find(|c: char| !c.is_alphabetic()).unwrap_or(rest.len() - 1), t.cod_clave)
+        } else if c == '#' || (c_lang && rest.starts_with("//")) {
             (until(&|c| c == '\n'), t.cod_comentario)
+        } else if c_lang && rest.starts_with("/*") {
+            (rest.find("*/").map_or(rest.len(), |n| n + 2), t.cod_comentario)
         } else if c == '"' || c == '\'' {
             (string_len(rest, c), t.cod_texto)
         } else if c.is_ascii_digit() {
             (until(&|c| !(c.is_ascii_alphanumeric() || c == '.' || c == '_')), t.cod_numero)
         } else if c.is_alphabetic() || c == '_' {
             let n = until(&|c| !(c.is_alphanumeric() || c == '_'));
-            let color = if KEYWORDS.contains(&&rest[..n]) {
+            let color = if words.contains(&&rest[..n]) {
                 t.cod_clave
             } else if rest[n..].starts_with('(') {
                 t.cod_funcion
@@ -243,8 +288,9 @@ fn highlight(src: &str, font: &FontId, t: &Theme) -> LayoutJob {
             };
             (n, color)
         } else {
-            let plain = |c: char| c == '#' || c == '"' || c == '\'' || c == '_' || c.is_alphanumeric();
-            (until(&plain), t.texto)
+            let first = c.len_utf8();
+            let plain = |c: char| c == '/' || c == '#' || c == '"' || c == '\'' || c == '_' || c.is_alphanumeric();
+            (first + rest[first..].find(plain).unwrap_or(rest.len() - first), t.texto)
         };
         put(&rest[..n], color.into());
         rest = &rest[n..];
@@ -282,8 +328,10 @@ mod tests {
     #[test]
     fn colorea_sin_perder_texto() {
         let font = FontId::monospace(12.0);
-        for src in ["x = 'sin cerrar\ny = \"\"\"ñ\n\\", "'''a'''#ñ", "¿?€ 1_0.5e3", "\"\\", ""] {
-            assert_eq!(highlight(src, &font, &Theme::night()).text, src);
+        for lang in Lang::ALL {
+            for src in ["// ñ\nint a; /* b", "a / b //c", "#inc/", "x = 'sin cerrar\ny = \"\"\"ñ\n\\", "'''a'''#ñ", "¿?€ 1_0.5e3", "\"\\", ""] {
+                assert_eq!(highlight(lang, src, &font, &Theme::night()).text, src);
+            }
         }
     }
 }

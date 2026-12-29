@@ -76,7 +76,7 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, t: f32, theme: &Theme, sc
             if let Some(p) = c.parent.as_ref().and_then(index) {
                 let from = rect(p).center_bottom();
                 let to = r.center_top();
-                let color = if on_path[*n] { theme.acento } else { theme.borde };
+                let color = if on_path[*n] { theme.acento } else { theme.texto_suave };
                 let tip = if entering { from.lerp(to, t) } else { to };
                 ui.painter().line_segment([from, tip], (if on_path[*n] { 2.5 } else { 1.5 }, Color32::from(color)));
                 // El resultado sube hacia quien hizo la llamada.
@@ -96,15 +96,15 @@ pub fn show(ui: &mut Ui, tree: &CallTree, step: usize, t: f32, theme: &Theme, sc
                 go = Some(c.start);
             }
             let r = if entering { Rect::from_center_size(r.center(), r.size() * (0.5 + 0.5 * t)) } else { r };
-            ui.painter().rect_filled(r, 6.0, fill);
+            ui.painter().rect_filled(r, 8.0, fill);
             let ring = if active == Some(*n) {
-                (3.0, Color32::from(theme.acento))
+                (2.0, Color32::from(theme.acento))
             } else if on_path[*n] {
                 (1.5, Color32::from(theme.acento))
             } else {
                 (1.0, Color32::from(if resp.hovered() { theme.texto } else { theme.borde }))
             };
-            ui.painter().rect_stroke(r, 6.0, ring, StrokeKind::Inside);
+            ui.painter().rect_stroke(r, 8.0, ring, StrokeKind::Inside);
             let result = c.returned.as_ref().filter(|_| done);
             let up = if result.is_some() { 7.0 * s } else { 0.0 };
             let ink = Color32::from(theme.texto);

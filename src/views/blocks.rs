@@ -1,9 +1,11 @@
 //! Dibuja el programa como piezas que encajan y permite editarlas.
 //! No cambia nada por su cuenta: devuelve una `Action` y la app la aplica.
 
-use crate::doc::edit::{self, Slot};
+use crate::doc::edit::{self, Body, Slot};
 use crate::doc::{palette, Block, Category, Part, Program};
-use crate::theme::Theme;
+use crate::lang::Lang;
+use crate::theme::{strong, Theme};
+use crate::viz::mix;
 use eframe::egui::{
     self, pos2, vec2, Color32, CornerRadius, FontId, Id, Key, LayerId, Order, Painter, Pos2, Rect, Sense,
     StrokeKind, Ui, Vec2,
@@ -52,6 +54,10 @@ impl Interaction {
     pub fn cancel(&mut self) {
         *self = Self::default();
     }
+    /// Se está moviendo un bloque del programa.
+    pub fn carrying(&self) -> bool {
+        matches!(self.drag, Some(Drag { what: Dragged::Existing(_), .. }))
+    }
     pub fn typing(&self) -> bool {
         self.editing.is_some()
     }
@@ -93,7 +99,7 @@ impl BlocksView<'_> {
         let space = vec2(size.x + 60.0, (size.y + 70.0).max(ui.available_height() - 4.0));
         let (area, _) = ui.allocate_exact_size(space, Sense::hover());
         let mut pass = Pass::default();
-        self.stack(ui, area.min, &program.blocks, true, it, &mut pass);
+        self.stack(ui, area.min + vec2(3.0, 2.0), Body::main(program), program, it, &mut pass);
         self.editor(ui, it, &mut pass);
         self.dragging(ui, it, &mut pass);
         pass.action
@@ -104,31 +110,27 @@ impl BlocksView<'_> {
         let mut action = None;
         let area = ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-            for t in palette::ALL {
-                let color = Program::parse(t.source).map_or(Category::Code, |p| p.blocks[0].category);
-                let g = ui.painter().layout_no_wrap(
-                    t.name.into(),
-                    FontId::proportional(13.0 * self.scale),
-                    self.theme.texto_bloque.into(),
-                );
-                let (r, resp) = ui.allocate_exact_size(g.size() + vec2(16.0, 7.0), Sense::click_and_drag());
-                let resp = resp.on_hover_text(t.source);
-                ui.painter().rect_filled(r, 5.0, self.theme.category(color));
-                if resp.hovered() {
-                    ui.painter().rect_stroke(r, 5.0, (1.5, Color32::from(self.theme.texto)), StrokeKind::Outside);
-                }
-                ui.painter().galley(r.min + vec2(8.0, 3.5), g, self.theme.texto_bloque.into());
+            for (t, b) in palette::blocks(program.lang) {
+                let color = self.theme.category(b.category);
+                let font = FontId::proportional(13.0 * self.scale);
+                let g = ui.painter().layout_no_wrap(t.name.into(), font, color);
+                let (r, resp) = ui.allocate_exact_size(g.size() + vec2(18.0, 9.0), Sense::click_and_drag());
+                let resp = resp.on_hover_text(egui::RichText::new(t.source).monospace());
+                let h = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+                ui.painter().rect_filled(r, 7.0, self.fill(b.category, 0.15 + 0.17 * h));
+                ui.painter().galley(r.min + vec2(9.0, 4.5), g, color);
                 if !self.editable {
                     continue;
                 }
                 if resp.drag_started() {
-                    let ghost = Program::parse(t.source).unwrap().blocks.remove(0);
                     *it = Interaction {
-                        drag: Some(Drag { what: Dragged::New(t.source), ghost, grab: vec2(12.0, 10.0) }),
+                        drag: Some(Drag { what: Dragged::New(t.source), ghost: b.clone(), grab: vec2(12.0, 10.0) }),
                         editing: None,
                     };
                 } else if resp.clicked() {
-                    action = self.after_cursor(&program.blocks).map(|s| Action::Insert(t.source, s));
+                    let slot = if t.top { None } else { self.after_cursor(program) };
+                    let slot = slot.or_else(|| self.outside(program, t.top));
+                    action = slot.map(|s| Action::Insert(t.source, s));
                 }
             }
         });
@@ -137,13 +139,13 @@ impl BlocksView<'_> {
         if let Some(Drag { what: Dragged::Existing(range), .. }) = &it.drag {
             let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p));
             let c = Color32::from(self.theme.error);
-            ui.painter().rect_filled(rect, 5.0, Color32::from(self.theme.panel).gamma_multiply(0.85));
-            ui.painter().rect_stroke(rect, 5.0, (if over { 3.0 } else { 1.0 }, c), StrokeKind::Inside);
+            ui.painter().rect_filled(rect, 10.0, mix(self.theme.panel, c, if over { 0.28 } else { 0.1 }).gamma_multiply(0.94));
+            ui.painter().rect_stroke(rect, 10.0, (if over { 2.0 } else { 1.0 }, c), StrokeKind::Inside);
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Suelta aquí para borrar",
-                FontId::proportional(14.0 * self.scale),
+                FontId::new(14.0 * self.scale, strong()),
                 c,
             );
             if over && ui.input(|i| i.pointer.any_released()) {
@@ -154,20 +156,42 @@ impl BlocksView<'_> {
         action
     }
 
-    /// Hueco justo después del bloque donde está el cursor, o al final.
-    fn after_cursor(&self, top: &[Block]) -> Option<Slot> {
-        fn go(v: &BlocksView, body: &[Block], top: bool) -> Option<Slot> {
-            let i = body.iter().position(|b| b.lines.contains(&v.cursor_line))?;
-            let inner = body[i].sections.iter().find_map(|s| {
+    /// Hueco justo después del bloque donde está el cursor.
+    fn after_cursor(&self, p: &Program) -> Option<Slot> {
+        fn go(v: &BlocksView, body: Body) -> Option<Slot> {
+            let i = body.blocks.iter().position(|b| b.lines.contains(&v.cursor_line))?;
+            let inner = body.blocks[i].sections.iter().find_map(|s| {
                 // En el encabezado: entra como primera instrucción del cuerpo.
-                if s.lines.contains(&v.cursor_line) && s.body.first().is_some_and(|b| b.lines.start > v.cursor_line) {
-                    return edit::slot(v.src, &s.body, 0, false);
+                if s.lines.contains(&v.cursor_line) && s.body.first().is_none_or(|b| b.lines.start > v.cursor_line) {
+                    return edit::slot(v.src, Body::of(body.lang, s), 0);
                 }
-                go(v, &s.body, false)
+                go(v, Body::of(body.lang, s))
             });
-            inner.or_else(|| edit::slot(v.src, body, i + 1, top))
+            inner.or_else(|| edit::slot(v.src, body, i + 1))
         }
-        go(self, top, true).or_else(|| edit::slot(self.src, top, top.len(), true))
+        let slot = go(self, Body::main(p))?;
+        // En C, una instrucción suelta fuera de las funciones no tiene sentido.
+        (p.lang != Lang::C || !slot.prefix.is_empty()).then_some(slot)
+    }
+
+    /// Dónde va un bloque si el cursor no ayuda: al final, o en C dentro de `main`.
+    fn outside(&self, p: &Program, top: bool) -> Option<Slot> {
+        let main = Body::main(p);
+        if p.lang == Lang::Python {
+            return edit::slot(self.src, main, p.blocks.len());
+        }
+        let last = p.blocks.iter().rposition(|b| b.category == Category::Function);
+        if top {
+            return edit::slot(self.src, main, last.unwrap_or(p.blocks.len()));
+        }
+        let s = &p.blocks[last?].sections[0];
+        // Antes del return final, que cerraría la función.
+        let end = s.body.len() - s.body.last().is_some_and(|b| b.category == Category::Flow) as usize;
+        edit::slot(self.src, Body::of(p.lang, s), end)
+    }
+
+    fn fill(&self, c: Category, k: f32) -> Color32 {
+        mix(self.theme.panel, self.theme.category(c), k)
     }
 
     /// Casilla de texto sobre la expresión que se está cambiando.
@@ -176,8 +200,8 @@ impl BlocksView<'_> {
         let font = FontId::monospace(12.5 * self.scale);
         let width = ui.fonts(|f| f.layout_no_wrap(e.text.clone(), font.clone(), Color32::WHITE).size().x);
         let rect = Rect::from_min_size(e.rect.min, vec2((width + 24.0).max(e.rect.width()).max(60.0), e.rect.height()));
-        ui.painter().rect_filled(rect.expand(1.0), 4.0, Color32::from(self.theme.fondo));
-        ui.painter().rect_stroke(rect.expand(1.0), 4.0, (2.0, Color32::from(self.theme.acento)), StrokeKind::Outside);
+        ui.painter().rect_filled(rect.expand(1.0), 6.0, Color32::from(self.theme.fondo));
+        ui.painter().rect_stroke(rect.expand(1.0), 6.0, (2.0, Color32::from(self.theme.acento)), StrokeKind::Outside);
         let mut out = {
             let field = egui::TextEdit::singleline(&mut e.text)
                 .id(Id::new("expresion"))
@@ -252,16 +276,17 @@ impl BlocksView<'_> {
 
     fn ghost(&self, ui: &Ui, at: Pos2, b: &Block) {
         let parts = b.sections.first().map_or(&b.parts, |s| &s.header);
-        let size = self.header(ui.painter(), at, parts, None);
-        let color = self.theme.category(b.category);
-        ui.painter().rect_filled(Rect::from_min_size(at, size), 5.0, color);
-        self.header(ui.painter(), at, parts, Some(&mut vec![]));
+        let c = self.theme.category(b.category);
+        let size = self.header(ui.painter(), at, parts, c, None);
+        let color = self.fill(b.category, 0.42);
         if !b.sections.is_empty() {
             let arm = Rect::from_min_size(at, vec2(self.arm(), size.y * 1.9));
-            ui.painter().rect_filled(arm, 5.0, color);
+            ui.painter().rect_filled(arm, 7.0, color);
             let foot = pos2(at.x, at.y + size.y * 1.9 - 9.0 * self.scale);
             ui.painter().rect_filled(Rect::from_min_size(foot, vec2(70.0, 9.0) * self.scale), 5.0, color);
         }
+        ui.painter().rect_filled(Rect::from_min_size(at, size), 7.0, color);
+        self.header(ui.painter(), at, parts, c, Some(&mut vec![]));
     }
 
     fn h(&self) -> f32 {
@@ -274,18 +299,18 @@ impl BlocksView<'_> {
 
     /// Mide un encabezado. Si recibe `pills`, también lo dibuja y anota dónde quedó
     /// cada expresión.
-    fn header(&self, p: &Painter, at: Pos2, parts: &[Part], mut pills: Option<&mut Vec<(Rect, Range<usize>)>>) -> Vec2 {
+    fn header(&self, p: &Painter, at: Pos2, parts: &[Part], color: Color32, mut pills: Option<&mut Vec<(Rect, Range<usize>)>>) -> Vec2 {
         let s = self.scale;
         let ink: Color32 = self.theme.texto_bloque.into();
         let mut x = at.x + 9.0 * s;
         for part in parts {
             match part {
                 Part::Word(w) => {
-                    let g = p.layout_no_wrap(w.to_string(), FontId::proportional(14.0 * s), ink);
+                    let g = p.layout_no_wrap(w.to_string(), FontId::proportional(13.5 * s), color);
                     let y = at.y + (self.h() - g.size().y) / 2.0;
                     let w = g.size().x;
                     if pills.is_some() {
-                        p.galley(pos2(x, y), g, ink);
+                        p.galley(pos2(x, y), g, color);
                     }
                     x += w + 6.0 * s;
                 }
@@ -301,7 +326,7 @@ impl BlocksView<'_> {
                     );
                     if let Some(out) = &mut pills {
                         out.push((r, range.clone()));
-                        p.rect_filled(r, 6.0 * s, Color32::from_black_alpha(70));
+                        p.rect_filled(r, 6.0 * s, Color32::from(self.theme.fondo).gamma_multiply(0.62));
                         p.galley(pos2(x + 5.0 * s, r.center().y - g.size().y / 2.0), g, ink);
                     }
                     x = r.max.x + 6.0 * s;
@@ -324,11 +349,11 @@ impl BlocksView<'_> {
 
     fn block_size(&self, p: &Painter, b: &Block) -> Vec2 {
         if b.sections.is_empty() {
-            return self.header(p, Pos2::ZERO, &b.parts, None);
+            return self.header(p, Pos2::ZERO, &b.parts, Color32::WHITE, None);
         }
         let mut size = vec2(0.0, 9.0 * self.scale);
         for s in &b.sections {
-            let head = self.header(p, Pos2::ZERO, &s.header, None);
+            let head = self.header(p, Pos2::ZERO, &s.header, Color32::WHITE, None);
             let body = self.stack_size(p, &s.body);
             size.x = size.x.max(head.x).max(body.x + self.arm());
             size.y += head.y + self.mouth_height(body);
@@ -336,13 +361,14 @@ impl BlocksView<'_> {
         size
     }
 
-    fn stack(&self, ui: &mut Ui, at: Pos2, blocks: &[Block], top: bool, it: &mut Interaction, pass: &mut Pass) {
+    fn stack(&self, ui: &mut Ui, at: Pos2, body: Body, p: &Program, it: &mut Interaction, pass: &mut Pass) {
+        let blocks = body.blocks;
         let mut y = at.y;
         let mut bumps = vec![];
         let collect = it.drag.is_some() && !pass.lifted;
         let add_slot = |i: usize, y: f32, pass: &mut Pass| {
             if collect {
-                if let Some(s) = edit::slot(self.src, blocks, i, top) {
+                if let Some(s) = edit::slot(self.src, body, i) {
                     pass.slots.push((pos2(at.x, y - GAP / 2.0), s));
                 }
             }
@@ -355,7 +381,7 @@ impl BlocksView<'_> {
                 ui.set_opacity(opacity * 0.35);
                 pass.lifted = true;
             }
-            y += self.block(ui, pos2(at.x, y), b, it, pass);
+            y += self.block(ui, pos2(at.x, y), b, p, it, pass);
             if mine {
                 ui.set_opacity(opacity);
                 pass.lifted = false;
@@ -374,26 +400,23 @@ impl BlocksView<'_> {
                 pos2(x + 16.0 * s, y + GAP + 2.0),
                 pos2(x + 4.0 * s, y + GAP + 2.0),
             ];
-            ui.painter().add(egui::Shape::convex_polygon(points, self.theme.category(c), egui::Stroke::NONE));
+            ui.painter().add(egui::Shape::convex_polygon(points, self.fill(c, 0.22), egui::Stroke::NONE));
         }
     }
 
-    fn block(&self, ui: &mut Ui, at: Pos2, b: &Block, it: &mut Interaction, pass: &mut Pass) -> f32 {
-        let color = self.theme.category(b.category);
-        let r = CornerRadius::same(5);
+    fn block(&self, ui: &mut Ui, at: Pos2, b: &Block, p: &Program, it: &mut Interaction, pass: &mut Pass) -> f32 {
+        let color = self.fill(b.category, 0.22);
+        let r = CornerRadius::same(7);
         if b.sections.is_empty() {
-            return self.piece(ui, at, b, &b.parts, &b.lines, it, pass);
+            return self.piece(ui, at, b, &b.parts, &b.lines, p, it, pass);
         }
         let total = self.block_size(ui.painter(), b).y;
         let arm = Rect::from_min_size(at, vec2(self.arm(), total));
         ui.painter().rect_filled(arm, r, color);
         let mut y = at.y;
         for s in &b.sections {
-            y += self.piece(ui, pos2(at.x, y), b, &s.header, &s.lines, it, pass);
-            // La sección «según» no tiene cuerpo propio.
-            if !s.body.is_empty() {
-                self.stack(ui, pos2(at.x + self.arm(), y + GAP), &s.body, false, it, pass);
-            }
+            y += self.piece(ui, pos2(at.x, y), b, &s.header, &s.lines, p, it, pass);
+            self.stack(ui, pos2(at.x + self.arm(), y + GAP), Body::of(p.lang, s), p, it, pass);
             y += self.mouth_height(self.stack_size(ui.painter(), &s.body));
         }
         let foot = Rect::from_min_size(pos2(at.x, y), vec2(70.0 * self.scale, 9.0 * self.scale));
@@ -410,23 +433,29 @@ impl BlocksView<'_> {
         b: &Block,
         parts: &[Part],
         lines: &Range<usize>,
+        p: &Program,
         it: &mut Interaction,
         pass: &mut Pass,
     ) -> f32 {
         let t = self.theme;
-        let size = self.header(ui.painter(), at, parts, None);
+        let size = self.header(ui.painter(), at, parts, Color32::WHITE, None);
         let rect = Rect::from_min_size(at, size);
-        ui.painter().rect_filled(rect, CornerRadius::same(5), t.category(b.category));
-        let mut pills = vec![];
-        self.header(ui.painter(), at, parts, Some(&mut pills));
-
         let id = ui.id().with(("bloque", lines.start, at.x as i32));
         let resp = ui.interact(rect, id, Sense::click_and_drag());
+        let has = |l: Option<usize>| l.is_some_and(|l| lines.contains(&l));
+        // El bloque activo se enciende y se apaga con suavidad.
+        let lit = ui.ctx().animate_bool_with_time(id.with("activo"), has(self.active), 0.18);
+        let hover = ui.ctx().animate_bool_with_time(id.with("encima"), resp.hovered(), 0.12);
+        let color = t.category(b.category);
+        ui.painter().rect_filled(rect, CornerRadius::same(7), self.fill(b.category, 0.22 + 0.08 * hover + 0.14 * lit));
+        let mut pills = vec![];
+        self.header(ui.painter(), at, parts, color, Some(&mut pills));
+
         if resp.clicked() {
             pass.action = Some(Action::GoTo(lines.start));
         }
         if self.editable {
-            if resp.drag_started() && edit::movable(self.src, &b.range) {
+            if resp.drag_started() && edit::movable(self.src, p, &b.range) {
                 let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(at);
                 it.editing = None;
                 it.drag = Some(Drag { what: Dragged::Existing(b.range.clone()), ghost: b.clone(), grab: from - at });
@@ -438,7 +467,7 @@ impl BlocksView<'_> {
                     e.rect = *r;
                 }
                 if pill.hovered() && it.drag.is_none() {
-                    ui.painter().rect_stroke(*r, 6.0, (1.0, Color32::from(t.texto_bloque)), StrokeKind::Inside);
+                    ui.painter().rect_stroke(*r, 6.0, (1.0, color), StrokeKind::Inside);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                 }
                 if pill.clicked() {
@@ -453,18 +482,17 @@ impl BlocksView<'_> {
             }
         }
 
-        let has = |l: Option<usize>| l.is_some_and(|l| lines.contains(&l));
         let outline = if has(self.error) {
-            Some((3.0, t.error))
-        } else if has(self.active) {
-            Some((3.0, t.acento))
-        } else if resp.hovered() || (self.active.is_none() && lines.contains(&self.cursor_line)) {
-            Some((1.5, t.texto_suave))
+            Some((2.0, Color32::from(t.error)))
+        } else if lit > 0.0 {
+            Some((2.0, Color32::from(t.acento).gamma_multiply(lit)))
+        } else if self.active.is_none() && lines.contains(&self.cursor_line) {
+            Some((1.0, Color32::from(t.texto_suave)))
         } else {
             None
         };
-        if let Some((w, c)) = outline {
-            ui.painter().rect_stroke(rect.expand(1.0), 6.0, (w, Color32::from(c)), StrokeKind::Outside);
+        if let Some(stroke) = outline {
+            ui.painter().rect_stroke(rect.expand(1.0), 8.0, stroke, StrokeKind::Outside);
         }
         if has(self.active) && self.scroll_to_active {
             ui.scroll_to_rect(rect.expand(40.0), None);

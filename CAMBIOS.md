@@ -1,5 +1,16 @@
 # Cambios
 
+## 0.4.0
+
+- **Lenguaje C**, sin instalar compilador: punteros, structs, malloc y free, scanf y lo habitual de la biblioteca estándar.
+- Los errores de C se explican: salirse de un arreglo, punteros nulos, variables sin valor, memoria liberada o sin liberar.
+- Bloques, explicaciones y dibujos para C, igual que en Python.
+- Interfaz nueva: mosaicos, tipografía e iconos propios, y temas claro y oscuro rediseñados.
+- La línea de tiempo dibuja el perfil de la ejecución: sube al entrar en funciones y ciclos.
+- Biblioteca con 25 algoritmos y su costo. Si cambias de lenguaje, se abre el mismo algoritmo.
+- Dibujos nuevos: tablas hash, grafos en matriz o listas de adyacencia, y textos letra por letra.
+- La estructura principal se mantiene a la vista aunque el algoritmo entre en otra función.
+
 ## 0.3.0
 
 - Vista «Escena» (F6): dibujos en grande y animados, para estudiar o exponer.

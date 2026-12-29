@@ -71,17 +71,25 @@ fn add(v: &Value, l: &mut Linked) -> Option<usize> {
     Some(n)
 }
 
+/// Una lista enlazada como (identificador, dato). `None` si es un árbol u otra cosa.
+pub fn read_chain(v: &Value) -> Option<Vec<(u64, String)>> {
+    read(v).filter(|l| l.chain).map(|l| l.nodes.into_iter().map(|n| (n.key, n.label)).collect())
+}
+
 /// Identificadores de todos los nodos que se ven al dibujar este valor.
 pub fn node_ids(v: &Value) -> Vec<u32> {
+    // Una tabla hash o un arreglo de listas contiene los nodos de todas.
+    if let Value::Seq { i, .. } = v {
+        return i.iter().filter(|x| matches!(x, Value::Obj { .. })).flat_map(node_ids).collect();
+    }
     read(v).map(|l| l.nodes.iter().map(|n| n.key as u32).collect()).unwrap_or_default()
 }
 
 /// Variables de la función activa que apuntan a cada nodo: «actual», «raiz»…
-fn pointers(v: &VarView) -> HashMap<u64, String> {
+pub fn pointers(v: &VarView) -> HashMap<u64, String> {
     let mut out: HashMap<u64, String> = HashMap::new();
-    let top = v.trace.steps[v.step].frames.len() - 1;
-    for (name, id) in v.trace.frame(v.step, top).iter().flat_map(|f| &f.vars) {
-        if let Value::Obj { id, .. } = &v.trace.values[*id] {
+    for (name, x) in v.scope(v.step) {
+        if let Value::Obj { id, .. } = x {
             let s = out.entry(*id as u64).or_default();
             if !s.is_empty() {
                 s.push_str(", ");
@@ -275,7 +283,7 @@ mod tests {
     use crate::runner::run_blocking;
 
     fn last(src: &str, name: &str) -> Value {
-        let (t, _) = run_blocking(src, &[]);
+        let (t, _) = run_blocking(crate::lang::Lang::Python, src, &[]);
         t.lookup(t.steps.len() - 1, name).unwrap().clone()
     }
 

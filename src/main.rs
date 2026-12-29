@@ -1,9 +1,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod c;
 mod doc;
 mod examples;
 mod history;
+mod lang;
 mod narrate;
 mod runner;
 mod theme;

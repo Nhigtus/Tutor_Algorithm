@@ -1,62 +1,79 @@
 # Arquitectura
 
-    texto Python ──► doc/ ──► bloques y pistas ──► views/blocks.rs
-         ▲                                              │ Action
-         └──────────────── doc/edit.rs ◄────────────────┘
-         │
-         └──► runner/ ──► Python + motor.py ──► traza ──► views/data.rs ──► viz/
+    texto ──► doc/ ──► bloques y pistas ──► views/blocks.rs
+      ▲                                         │ Action
+      └──────────── doc/edit.rs ◄───────────────┘
+      │
+      └──► Python: runner/motor.py ─┐
+           C:      src/c/          ─┴─► traza ──► narrate.rs, views/data.rs ──► viz/
+
+Los dos lenguajes producen **la misma traza**. Por eso un dibujo, la línea de tiempo o el
+árbol de llamadas se escriben una vez y sirven para ambos.
 
 | Carpeta | Responsabilidad |
 |---|---|
-| `src/doc` | Convierte el texto en bloques (`blocks.rs`) y calcula qué casillas usa cada línea (`hints.rs`) |
+| `src/lang.rs` | Los lenguajes: extensión, archivo inicial, comentarios |
+| `src/doc` | Convierte el texto en bloques (`blocks.rs` para Python, `c.rs` para C) y calcula qué casillas usa cada línea (`hints.rs`) |
 | `src/doc/edit.rs` | Mover, crear, borrar y editar bloques, como cambios en el texto |
-| `src/runner` | Lanza Python, recibe los pasos y explica errores. `motor.py` va dentro del ejecutable |
+| `src/c` | Intérprete de C: `lex` → `parse` → `exec`, con `memory` y `library` |
+| `src/runner` | Lanza la ejecución, recibe los pasos y explica errores. `motor.py` va dentro del ejecutable |
 | `src/runner/calls.rs` | Árbol de llamadas recursivas, a partir de la traza |
 | `src/narrate.rs` | La explicación en español de cada paso |
 | `src/viz` | Dibujos de datos, uno por archivo |
-| `src/views` | Paneles de la ventana |
-| `src/theme.rs` | Todos los colores |
-| `src/history.rs` | Deshacer y rehacer |
-| `src/update.rs` | Actualizaciones desde GitHub |
-| `src/app.rs` | Une todo |
+| `src/views` | Paneles. `kit.rs` tiene las piezas comunes y `player.rs` la línea de tiempo |
+| `src/app.rs`, `src/app/layout.rs` | La lógica de la ventana y su aspecto |
+| `src/theme.rs` | Todos los colores y las tipografías |
+| `src/history.rs`, `src/update.rs` | Deshacer, y actualizaciones desde GitHub |
 
 ## Reglas que conviene mantener
 
 1. **El texto es el original.** Los bloques se calculan a partir de él. Cada bloque y
    expresión guarda su rango de bytes; `edit.rs` cambia solo ese trozo y rechaza todo
-   cambio que deje Python inválido.
+   cambio que deje el código inválido.
 2. **Nada se pierde.** El código sin bloque propio sale como bloque genérico, y si está
    incompleto se ven los últimos bloques válidos.
 3. **Primero se graba, luego se reproduce.** La ejecución produce una traza completa;
-   por eso se puede retroceder. Un dibujo nuevo nunca necesita tocar el motor.
+   por eso se puede retroceder. Un dibujo nuevo nunca necesita tocar los motores.
 4. **La app no ejecuta expresiones del usuario.** `hints.rs` solo calcula índices simples.
+5. **C se comporta como gcc en 64 bits**, salvo que un error se explica en vez de seguir
+   con basura.
 
 ## Agregar cosas
 
-**Un dibujo** (conjuntos disjuntos, tabla hash…): crea `src/viz/mio.rs`,
-implementa `Visualizer` y súmalo a `registry()` en `viz/mod.rs`.
+**Un dibujo** (conjuntos disjuntos, árboles B…): crea `src/viz/mio.rs`, implementa
+`Visualizer` y súmalo a `registry()` en `viz/mod.rs`.
 
-- `score`: 0 si no sirve para ese valor; gana el mayor. Hoy: grafo y nodos 90, montículo 85,
-  matriz 80, barras 60, casillas y tabla 40, texto 1. Desde 80 se muestra arriba.
+- `score`: 0 si no sirve para ese valor; gana el mayor. Hoy: grafo y nodos 90, tabla hash
+  88, montículo 85, matriz 80, barras 60, casillas y tabla 40, texto 1. Desde 80 ocupa el
+  centro de la escena.
 - Animación: `VarView::t` va de 0 a 1 en cada paso. Dibuja lo intermedio entre `before` y
   `value`; no hace falta guardar nada.
 - `draw`: recibe `VarView`, con el valor actual, el anterior y los accesos de la línea.
 
-Los objetos de clases propias llegan como `Value::Obj` con su `id` y sus campos ya
-anidados: es lo necesario para dibujar árboles y listas enlazadas.
+Los objetos de clases y las estructuras de C llegan como `Value::Obj`, con su `id` y sus
+campos ya anidados.
 
-**Un ejemplo**: guarda el `.py` en `ejemplos/` y agrega una línea en `src/examples.rs`.
-Las pruebas lo ejecutan solas.
+**Un ejemplo**: guarda el archivo en `ejemplos/` y agrega una línea en `src/examples.rs`.
+Las pruebas lo ejecutan solas. Con el mismo nombre en Python y en C, la app los empareja.
+
+**Una función de C**: declárala en `src/c/headers.rs`, con C de verdad, y escribe lo que
+hace en `src/c/library.rs`.
+
+**Una prueba de C**: deja `nombre.c` en `pruebas/c`, y la salida que da gcc en `nombre.txt`
+(si lee datos, van en `nombre.in`):
+
+    gcc nombre.c -o p -lm && ./p > nombre.txt
 
 **Un bloque para crear**: una línea en `src/doc/palette.rs`.
 
-**Cómo se ve una instrucción**: agrega un caso en `Builder::statement` (`doc/blocks.rs`). El nombre del
-nodo es el de la gramática tree-sitter-python.
+**Cómo se ve una instrucción**: agrega un caso en `Builder::statement`, en
+`doc/blocks.rs` o `doc/c.rs`. El nombre del nodo es el de la gramática de tree-sitter.
 
-**Un tema**: desde la app, *Apariencia → Crear mi propio tema*. Queda como `.json` en
+**Un tema**: desde la app, *Ajustes → Crear mi tema*. Queda como `.json` en
 `~/.config/tutor_algorithm/temas` o `%APPDATA%\tutor_algorithm\temas`.
 
-**El nombre de la app**: la constante `NAME` en `app.rs`.
+**Otro lenguaje**: agrégalo a `Lang`, escribe su constructor de bloques en `doc/` y un
+motor que produzca la misma traza. El resto de la app no cambia.
 
 ## Publicar una versión
 
@@ -72,7 +89,3 @@ anteriores dejarán de encontrar la actualización.
 
 Quien pueda publicar versiones en el repositorio puede llegar a todos los equipos con la
 app: protege esa cuenta con verificación en dos pasos.
-
-## Pendiente
-
-- [ ] Ideas: comparar dos algoritmos, gráfica de crecimiento de pasos según n

@@ -4,3 +4,6 @@ pub mod blocks;
 pub mod calls;
 pub mod data;
 pub mod editor;
+pub mod kit;
+pub mod library;
+pub mod player;

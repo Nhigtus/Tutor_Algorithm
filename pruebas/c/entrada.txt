@@ -1,0 +1,4 @@
+n: suma 60
+2.50 Ana [z] hola mundo
+0
+

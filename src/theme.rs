@@ -56,35 +56,37 @@ macro_rules! theme {
 
 // Los nombres van en español porque son los que el usuario ve en su archivo.
 theme! {
-    fondo          = 0x14181f, 0xf4f5f2;
-    panel          = 0x1b212b, 0xffffff;
-    borde          = 0x303a49, 0xd3d7d9;
-    texto          = 0xdfe5ec, 0x1d2630;
-    texto_suave    = 0x8e9bab, 0x5d6975;
-    acento         = 0xf2b84b, 0xb86e00;
-    error          = 0xff7a70, 0xb92f27;
-    // Bloques: el texto encima siempre es claro.
-    funcion        = 0x7a5bc0, 0x6f4fb8;
-    decision       = 0xb8672a, 0xb05c1e;
-    ciclo          = 0x2f8558, 0x247a4c;
-    datos          = 0x33699f, 0x2c6399;
-    entrada_salida = 0x1f7f8a, 0x17747f;
-    flujo          = 0xa8455e, 0xa33b55;
-    estructura     = 0x566375, 0x566375;
-    codigo         = 0x454f5e, 0x6b7684;
-    texto_bloque   = 0xffffff, 0xffffff;
+    fondo          = 0x0f1b24, 0xdde6ea;
+    panel          = 0x162631, 0xf9fbfc;
+    elevado        = 0x203441, 0xe8eff2;
+    borde          = 0x294050, 0xcbd8de;
+    texto          = 0xe7eef1, 0x12232e;
+    texto_suave    = 0x8ea6b3, 0x557080;
+    // Lo que está pasando ahora mismo.
+    acento         = 0xffb757, 0xb96200;
+    error          = 0xff8077, 0xbd2f28;
+    // Bloques: tiñen el fondo y colorean las palabras.
+    funcion        = 0xb9a3f8, 0x6345c0;
+    decision       = 0xf5a86b, 0xa84f0c;
+    ciclo          = 0x6cd3a5, 0x13744b;
+    datos          = 0x7dbbf4, 0x1c62a5;
+    entrada_salida = 0x66d3dc, 0x0c6d79;
+    flujo          = 0xf596ae, 0xae3157;
+    estructura     = 0xa9bbc6, 0x4b6170;
+    codigo         = 0x8ea6b3, 0x557080;
+    texto_bloque   = 0xe7eef1, 0x12232e;
     // Dibujos.
-    casilla        = 0x27303d, 0xe9ecee;
-    cambia         = 0xf2b84b, 0xe9a227;
-    lee            = 0x55b4e8, 0x2f8fc9;
-    barra          = 0x4b6c92, 0x9db7d1;
-    visitado       = 0x2f8558, 0x7fc49e;
+    casilla        = 0x203441, 0xe4ecef;
+    cambia         = 0xffb757, 0xf0a63a;
+    lee            = 0x5ec5f6, 0x1c7fb5;
+    barra          = 0x42697f, 0x9cbccb;
+    visitado       = 0x3aa67a, 0x63bd93;
     // Código.
-    cod_clave      = 0xc49bf0, 0x7a35b5;
-    cod_texto      = 0x9ccb86, 0x3c7a24;
-    cod_numero     = 0xf0a878, 0xa94f10;
-    cod_comentario = 0x7d8a9a, 0x6f7b86;
-    cod_funcion    = 0x7cc0f0, 0x1f66a8;
+    cod_clave      = 0xc3a6f7, 0x7038b3;
+    cod_texto      = 0xa3d190, 0x34731f;
+    cod_numero     = 0xf4ae84, 0xa24a0f;
+    cod_comentario = 0x748d9b, 0x6d8593;
+    cod_funcion    = 0x86c5f4, 0x1c62a5;
 }
 
 impl Default for Theme {
@@ -111,10 +113,18 @@ impl Theme {
     pub fn apply(&self, ctx: &egui::Context) {
         let mut v = if self.oscuro { egui::Visuals::dark() } else { egui::Visuals::light() };
         let line = Stroke::new(1.0_f32, self.borde);
-        v.override_text_color = Some(self.texto.into());
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, self.texto);
         v.panel_fill = self.panel.into();
         v.window_fill = self.panel.into();
         v.window_stroke = line;
+        v.window_corner_radius = CornerRadius::same(12);
+        v.menu_corner_radius = CornerRadius::same(10);
+        let shadow = egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(if self.oscuro { 110 } else { 40 }) };
+        v.window_shadow = shadow;
+        v.popup_shadow = shadow;
+        v.striped = false;
+        v.slider_trailing_fill = true;
+        v.handle_shape = egui::style::HandleShape::Circle;
         v.extreme_bg_color = self.fondo.into();
         v.faint_bg_color = self.casilla.into();
         v.selection.bg_fill = Color32::from(self.lee).gamma_multiply(0.35);
@@ -122,18 +132,70 @@ impl Theme {
         v.hyperlink_color = self.lee.into();
         let w = &mut v.widgets;
         for s in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
-            s.corner_radius = CornerRadius::same(5);
+            s.corner_radius = CornerRadius::same(7);
+            s.expansion = 0.0;
             s.bg_stroke = Stroke::NONE;
-            s.bg_fill = self.casilla.into();
-            s.weak_bg_fill = self.casilla.into();
+            s.bg_fill = self.elevado.into();
+            s.weak_bg_fill = self.elevado.into();
             s.fg_stroke = Stroke::new(1.2_f32, self.texto);
         }
         w.noninteractive.bg_stroke = line;
-        w.hovered.bg_stroke = Stroke::new(1.0_f32, self.texto_suave);
+        w.hovered.weak_bg_fill = self.borde.into();
+        w.hovered.bg_fill = self.borde.into();
+        w.open.weak_bg_fill = self.borde.into();
+        w.inactive.fg_stroke = Stroke::new(1.0_f32, self.texto_suave);
         w.active.bg_stroke = Stroke::new(1.0_f32, self.acento);
         ctx.set_theme(if self.oscuro { egui::Theme::Dark } else { egui::Theme::Light });
         ctx.set_visuals(v);
+        ctx.style_mut(|s| {
+            use egui::{FontFamily, FontId, TextStyle};
+            s.text_styles = [
+                (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+                (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+                (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
+                (TextStyle::Heading, FontId::new(20.0, strong())),
+                (TextStyle::Monospace, FontId::new(13.5, FontFamily::Monospace)),
+            ]
+            .into();
+            s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+            s.spacing.button_padding = egui::vec2(9.0, 5.0);
+            s.spacing.menu_margin = egui::Margin::same(8);
+            s.spacing.interact_size.y = 26.0;
+            s.spacing.scroll = egui::style::ScrollStyle {
+                foreground_color: false,
+                floating_width: 4.0,
+                dormant_handle_opacity: 0.45,
+                ..egui::style::ScrollStyle::floating()
+            };
+            s.interaction.selectable_labels = false;
+        });
     }
+}
+
+/// Letra gruesa, para títulos.
+pub fn strong() -> egui::FontFamily {
+    egui::FontFamily::Name("fuerte".into())
+}
+
+/// Tipografías propias. Las que trae egui quedan de respaldo para símbolos raros.
+pub fn fonts() -> egui::FontDefinitions {
+    let mut f = egui::FontDefinitions::default();
+    let mut add = |name: &str, data: &'static [u8]| {
+        f.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(data)));
+    };
+    add("sans", include_bytes!("../recursos/InstrumentSans_500Medium.ttf"));
+    add("sans-fuerte", include_bytes!("../recursos/InstrumentSans_600SemiBold.ttf"));
+    add("mono", include_bytes!("../recursos/JetBrainsMono_500Medium.ttf"));
+    egui_phosphor::add_to_fonts(&mut f, egui_phosphor::Variant::Regular);
+    f.font_data.insert("iconos-llenos".into(), std::sync::Arc::new(egui_phosphor::Variant::Fill.font_data()));
+    let mut rest = vec!["Hack".to_string()];
+    rest.extend(f.families[&egui::FontFamily::Proportional].clone());
+    let stack = |first: &[&str]| first.iter().map(|s| s.to_string()).chain(rest.iter().cloned()).collect::<Vec<_>>();
+    f.families.insert(egui::FontFamily::Proportional, stack(&["sans", "phosphor", "mono"]));
+    f.families.insert(strong(), stack(&["sans-fuerte", "phosphor", "mono"]));
+    f.families.insert(egui::FontFamily::Monospace, stack(&["mono", "phosphor", "sans"]));
+    f.families.insert(egui::FontFamily::Name("llenos".into()), stack(&["iconos-llenos"]));
+    f
 }
 
 /// Carpeta de configuración: ~/.config/tutor_algorithm o %APPDATA%\tutor_algorithm.

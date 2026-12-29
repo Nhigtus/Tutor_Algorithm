@@ -1,6 +1,7 @@
 //! Pistas para los dibujos: qué posiciones de qué estructuras usa cada línea.
 //! Con `dp[i - 1][w - peso[i]]` se puede iluminar la casilla exacta que se lee.
 
+use crate::lang::Lang;
 use crate::runner::trace::Value;
 use tree_sitter::Node;
 
@@ -12,6 +13,10 @@ pub enum Index {
     Bin(Box<Index>, String, Box<Index>),
     Item(Box<Index>, Box<Index>),
     Len(Box<Index>),
+    /// `p->sig` o `a.x`.
+    Field(Box<Index>, String),
+    /// `*p`.
+    Deref(Box<Index>),
 }
 
 #[derive(Clone, Debug)]
@@ -44,12 +49,25 @@ impl Index {
                     "*" => a.checked_mul(b)?,
                     "//" if b > 0 => a.div_euclid(b),
                     "%" if b > 0 => a.rem_euclid(b),
+                    // En C la división entre enteros descarta los decimales.
+                    "/" if a >= 0 && b > 0 => a / b,
                     _ => return None,
                 }))
             }
             Index::Len(x) => match x.eval(env)? {
                 Value::Seq { len, .. } | Value::Map { len, .. } => Some(int(len as i64)),
-                Value::Str { v } => Some(int(v.chars().count() as i64)),
+                Value::Str { v, .. } => Some(int(v.chars().count() as i64)),
+                _ => None,
+            },
+            Index::Field(base, name) => match base.eval(env)? {
+                Value::Obj { f, .. } => f.into_iter().find(|(k, _)| k == name).map(|(_, v)| v),
+                _ => None,
+            },
+            Index::Deref(p) => match p.eval(env)? {
+                Value::Seq { i, .. } => i.into_iter().next(),
+                v @ Value::Obj { .. } => Some(v),
+                // «→ x = 5» ya dice cuánto vale el dato apuntado.
+                Value::Other { v } => v.split_once(" = ").map(|(_, x)| Value::Atom { v: x.into() }),
                 _ => None,
             },
             Index::Item(base, i) => {
@@ -59,9 +77,9 @@ impl Index {
                     Value::Map { i: items, .. } => {
                         items.into_iter().find(|(k, _)| *k == i).map(|(_, v)| v)
                     }
-                    Value::Str { v } => {
+                    Value::Str { v, .. } => {
                         let n = position(&i, v.chars().count())?;
-                        v.chars().nth(n).map(|c| Value::Str { v: c.into() })
+                        v.chars().nth(n).map(|c| Value::Str { v: c.into(), d: false })
                     }
                     _ => None,
                 }
@@ -135,7 +153,7 @@ fn index(n: Node, src: &str) -> Option<Index> {
     let field = |f: &str| n.child_by_field_name(f).and_then(|x| index(x, src)).map(Box::new);
     Some(match n.kind() {
         "integer" => Index::Const(int(text().replace('_', "").parse().ok()?)),
-        "string" => Index::Const(Value::Str { v: text().trim_matches(['"', '\'']).into() }),
+        "string" => Index::Const(Value::Str { v: text().trim_matches(['"', '\'']).into(), d: false }),
         "identifier" => Index::Var(text()),
         "parenthesized_expression" => index(n.named_child(0)?, src)?,
         "unary_operator" if text().starts_with('-') => Index::Neg(field("argument")?),
@@ -158,7 +176,16 @@ fn index(n: Node, src: &str) -> Option<Index> {
 
 /// Escribe una expresión con los valores del momento: `nuevo < distancia[v]` → `3 < 4`.
 /// Las listas y lo que no se puede calcular se dejan como están.
-pub fn with_values<'a>(expr: &str, env: &impl Fn(&str) -> Option<&'a Value>) -> String {
+pub fn with_values<'a>(lang: Lang, expr: &str, env: &impl Fn(&str) -> Option<&'a Value>) -> String {
+    if lang == Lang::C {
+        let r = super::c::with_expr(expr, |n, src| {
+            let mut out = String::new();
+            let mut at = n.start_byte();
+            super::c::replace_values(n, src, env, &mut out, &mut at);
+            out + &src[at..n.end_byte()]
+        });
+        return r.unwrap_or(expr.into());
+    }
     let mut parser = tree_sitter::Parser::new();
     if parser.set_language(&tree_sitter_python::LANGUAGE.into()).is_err() {
         return expr.into();
@@ -213,7 +240,10 @@ fn replace_values<'a>(
 }
 
 /// Valor de una expresión sencilla: variable, casilla o clave.
-pub fn value_of<'a>(expr: &str, env: &impl Fn(&str) -> Option<&'a Value>) -> Option<Value> {
+pub fn value_of<'a>(lang: Lang, expr: &str, env: &impl Fn(&str) -> Option<&'a Value>) -> Option<Value> {
+    if lang == Lang::C {
+        return super::c::with_expr(expr, |n, src| super::c::index(n, src)?.eval(env))?;
+    }
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&tree_sitter_python::LANGUAGE.into()).ok()?;
     let tree = parser.parse(expr, None)?;
@@ -231,8 +261,8 @@ mod tests {
 
     #[test]
     fn sustituye_valores() {
-        let d = Value::Map { len: 1, i: vec![(Value::Str { v: "B".into() }, int(4))] };
-        let (n, v) = (int(3), Value::Str { v: "B".into() });
+        let d = Value::Map { len: 1, i: vec![(Value::Str { v: "B".into(), d: false }, int(4))] };
+        let (n, v) = (int(3), Value::Str { v: "B".into(), d: false });
         let l = Value::Seq { t: "list".into(), len: 2, i: vec![int(3), int(4)] };
         let env = |x: &str| match x {
             "nuevo" => Some(&n),
@@ -241,20 +271,20 @@ mod tests {
             "l" => Some(&l),
             _ => None,
         };
-        let f = |e: &str| with_values(e, &env);
+        let f = |e: &str| with_values(Lang::Python, e, &env);
         assert_eq!(f("nuevo < dist[v]"), "3 < 4");
         assert_eq!(f("(nuevo + 1) * len(l)"), "(3 + 1) * 2");
         assert_eq!(f("v in l and not raro"), "'B' in l and not raro");
         assert_eq!(f("min(l, key=nuevo)"), "min(l, key=3)");
         assert_eq!(f("[nuevo for nuevo in l]"), "[nuevo for nuevo in l]");
         assert_eq!(f("nodo.nuevo"), "nodo.nuevo");
-        assert_eq!(value_of("dist['B']", &env).unwrap().int(), Some(4));
+        assert_eq!(value_of(Lang::Python, "dist['B']", &env).unwrap().int(), Some(4));
     }
 
     #[test]
     fn calcula_casillas() {
         let src = "dp[i][w] = max(dp[i - 1][w], dp[i-1][w - peso[i-1]])\n";
-        let p = Program::parse(src).unwrap();
+        let p = Program::parse(Lang::Python, src).unwrap();
         let peso = Value::Seq { t: "list".into(), len: 2, i: vec![int(3), int(4)] };
         let (i, w) = (int(2), int(9));
         let env = |n: &str| match n {

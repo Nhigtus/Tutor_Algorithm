@@ -1,12 +1,14 @@
-//! Panel de datos: pila de llamadas y variables de cada función.
+//! Panel de datos: la estructura principal, la función activa y las que esperan.
 
+use super::kit::soft;
 use crate::doc::Program;
+use crate::lang::Lang;
 use crate::runner::calls::CallTree;
 use crate::runner::trace::{Event, Trace, Value};
+use crate::theme::{strong, Theme};
 use crate::viz::tree::node_ids;
-use crate::theme::Theme;
-use crate::viz::{VarView, Visualizer};
-use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Ui};
+use crate::viz::{text_width, VarView, Visualizer};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Ui};
 use std::collections::HashMap;
 
 /// Dibujo elegido a mano para una variable: (función, variable) → nombre.
@@ -27,158 +29,291 @@ pub struct DataView<'a> {
 }
 
 const MAX_WAITING: usize = 14;
+/// La variable que ocupa el centro de la escena.
+struct Star {
+    depth: usize,
+    name: String,
+    /// Los nodos que contiene, si es una estructura enlazada.
+    ids: Vec<u32>,
+}
+
+impl Star {
+    fn is(&self, depth: usize, name: &str) -> bool {
+        self.depth == depth && self.name == name
+    }
+}
+
+/// Desde este puntaje, un dibujo es el centro del algoritmo: un grafo, una matriz, un árbol.
+const MAIN: u8 = 80;
 
 impl DataView<'_> {
+    fn top(&self) -> usize {
+        self.trace.steps[self.step].frames.len() - 1
+    }
+
+    fn vars(&self, depth: usize) -> impl Iterator<Item = (&str, &Value)> {
+        let f = self.trace.frame(self.step, depth);
+        f.into_iter().flat_map(|f| f.vars.iter().map(|(n, id)| (n.as_str(), &self.trace.values[*id])))
+    }
+
+    fn score(&self, name: &str, v: &Value) -> u8 {
+        self.visualizers.iter().map(|d| d.score(name, v)).max().unwrap_or(0)
+    }
+
+    /// Variables que no merecen un dibujo propio.
+    fn small(&self, depth: usize, star: Option<&Star>) -> Vec<String> {
+        // Si «actual» es un nodo que ya se ve dentro de «raiz», no se dibuja dos veces.
+        let linked: Vec<(&str, Vec<u32>)> =
+            self.vars(depth).map(|(n, v)| (n, node_ids(v))).filter(|(_, i)| !i.is_empty()).collect();
+        let nested = |name: &str| {
+            let Some(me) = linked.iter().position(|(n, _)| *n == name) else { return false };
+            let root = linked[me].1[0];
+            let in_star = star.is_some_and(|s| !s.is(depth, name) && s.ids.contains(&root));
+            in_star || linked.iter().enumerate().any(|(k, (_, ids))| k != me && ids.contains(&root) && (ids[0] != root || k < me))
+        };
+        let func = self.func(depth);
+        self.vars(depth)
+            .filter(|(n, v)| {
+                // Un texto que se recorre letra por letra sí se dibuja, en casillas.
+                let walked = matches!(v, Value::Str { v, .. } if v.chars().count() > 1)
+                    && self.program.accesses.iter().any(|a| a.base == *n && a.func == func);
+                (v.is_scalar() && !walked) || (matches!(v, Value::Obj { .. }) && nested(n))
+            })
+            .map(|(n, _)| n.to_string())
+            .collect()
+    }
+
+    fn func(&self, depth: usize) -> &str {
+        self.trace.frame(self.step, depth).map_or("", |f| &f.name)
+    }
+
+    /// La estructura principal, aunque sea de una función que está esperando: así el
+    /// grafo no desaparece cuando el algoritmo entra en una función auxiliar, y un árbol
+    /// se ve completo aunque la función reciba solo una rama.
+    fn star(&self) -> Option<Star> {
+        let top = self.top();
+        let find = |min: u8, d: usize| {
+            let small = self.small(d, None);
+            let big = self.vars(d).filter(|(n, _)| !small.iter().any(|s| s == n));
+            let best = big.map(|(n, v)| (self.score(n, v), n, v)).filter(|b| b.0 >= min).max_by_key(|b| b.0)?;
+            Some(Star { depth: d, name: best.1.into(), ids: node_ids(best.2) })
+        };
+        let mut star = (0..=top).rev().find_map(|d| find(MAIN, d)).or_else(|| (0..=top).rev().find_map(|d| find(2, d)))?;
+        if let Some(root) = star.ids.first().copied() {
+            for d in 0..=top {
+                for (n, v) in self.vars(d) {
+                    let ids = node_ids(v);
+                    if ids.contains(&root) && ids.len() > star.ids.len() {
+                        star = Star { depth: d, name: n.into(), ids };
+                    }
+                }
+            }
+        }
+        Some(star)
+    }
+
     /// Devuelve un paso si el usuario eligió ir a una llamada del árbol.
     pub fn show(&self, ui: &mut Ui, choices: &mut Choices) -> Option<usize> {
+        ui.spacing_mut().item_spacing.y = 8.0;
         let mut go = None;
+        let top = self.top();
+        let star = self.star();
         if self.calls.calls.first().is_some_and(|c| c.start <= self.step) {
-            egui::CollapsingHeader::new(RichText::new("Árbol de llamadas").strong().size(13.0 * self.scale))
-                .default_open(true)
-                .show_unindented(ui, |ui| {
-                    go = super::calls::show(ui, self.calls, self.step, self.t, self.theme, self.scale, self.moved);
-                });
-            ui.add_space(6.0);
+            let title = RichText::new("Árbol de llamadas").family(strong()).size(14.0 * self.scale.min(1.15));
+            egui::CollapsingHeader::new(title).default_open(true).show_unindented(ui, |ui| {
+                go = super::calls::show(ui, self.calls, self.step, self.t, self.theme, self.scale, self.moved);
+            });
+            ui.add_space(4.0);
         }
-        let top = self.trace.steps[self.step].frames.len() - 1;
-        self.frame(ui, top, choices, true);
-        if top == 0 {
-            return go;
+        if let Some(Star { depth: d, name, .. }) = &star {
+            let v = self.vars(*d).find(|(n, _)| n == name).unwrap().1;
+            let note = if *d == top || (*d == 0 && self.program.lang == Lang::Python) {
+                String::new()
+            } else if *d == 0 {
+                "global".into()
+            } else {
+                format!("de {}()", self.func(*d))
+            };
+            self.variable(ui, *d, name, v, &note, choices);
+            ui.add_space(4.0);
         }
-        if top > 1 {
-            ui.add_space(6.0);
-            ui.label(self.soft(format!("Llamadas en espera ({})", top - 1)));
+        self.frame(ui, top, &star, choices, true);
+        let waiting = top.saturating_sub(1);
+        if waiting > 0 {
+            ui.add_space(2.0);
+            ui.label(soft(self.theme, format!("Esperan a que termine ({waiting})")).size(12.5 * self.scale));
             for d in (1..top).rev().take(MAX_WAITING) {
-                egui::CollapsingHeader::new(RichText::new(self.title(d)).monospace().size(12.5 * self.scale))
+                let title = RichText::new(self.trace.call_text(self.step, d)).monospace().size(12.5 * self.scale);
+                egui::CollapsingHeader::new(title)
                     .id_salt(("marco", d))
-                    .show(ui, |ui| self.variables(ui, d, choices));
+                    .show(ui, |ui| self.variables(ui, d, &star, choices));
             }
-            if top - 1 > MAX_WAITING {
-                ui.label(self.soft(format!("… y {} más", top - 1 - MAX_WAITING)));
+            if waiting > MAX_WAITING {
+                ui.label(soft(self.theme, format!("… y {} más", waiting - MAX_WAITING)));
             }
         }
-        ui.add_space(6.0);
-        self.frame(ui, 0, choices, false);
+        if top > 0 && self.vars(0).any(|(n, _)| !star.as_ref().is_some_and(|s| s.is(0, n))) {
+            self.frame(ui, 0, &star, choices, false);
+        }
         go
     }
 
-    fn soft(&self, s: String) -> RichText {
-        RichText::new(s).size(12.0 * self.scale).color(self.theme.texto_suave)
-    }
-
     fn title(&self, depth: usize) -> String {
-        if depth == 0 { "Programa principal".into() } else { self.trace.call_text(self.step, depth) }
+        match (depth, self.program.lang) {
+            (0, Lang::Python) => "Programa principal".into(),
+            (0, Lang::C) => "Variables globales".into(),
+            _ => self.trace.call_text(self.step, depth),
+        }
     }
 
-    fn frame(&self, ui: &mut Ui, depth: usize, choices: &mut Choices, active: bool) {
+    fn frame(&self, ui: &mut Ui, depth: usize, star: &Option<Star>, choices: &mut Choices, active: bool) {
         let t = self.theme;
-        egui::Frame::new()
-            .fill(t.fondo.into())
-            .stroke((if active { 1.5 } else { 1.0 }, Color32::from(if active { t.acento } else { t.borde })))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::same(9))
+        let out = egui::Frame::new()
+            .fill(Color32::from(t.fondo).gamma_multiply(0.55))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin { left: 14, right: 12, top: 9, bottom: 11 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let title = RichText::new(self.title(depth)).monospace().size(13.0 * self.scale);
-                ui.add(egui::Label::new(if active { title.strong() } else { title.color(t.texto_suave) }).truncate());
-                ui.add_space(2.0);
-                self.variables(ui, depth, choices);
+                let step = &self.trace.steps[self.step];
+                ui.horizontal(|ui| {
+                    let title = RichText::new(self.title(depth)).monospace().size(13.0 * self.scale);
+                    ui.add(egui::Label::new(if active { title } else { title.color(t.texto_suave) }).truncate());
+                });
+                if let (true, Event::Return, Some(id)) = (active, step.event, step.returned) {
+                    let v = self.trace.values[id].brief(60);
+                    ui.label(RichText::new(format!("devuelve {v}")).monospace().size(14.0 * self.scale).color(t.acento));
+                }
+                self.variables(ui, depth, star, choices);
             });
+        // La función activa lleva una barra de color, no otra caja más.
+        if active {
+            let r = out.response.rect;
+            let bar = Rect::from_min_max(r.min + vec2(0.0, 10.0), pos2(r.min.x + 3.0, r.max.y - 10.0));
+            ui.painter().rect_filled(bar, 2.0, Color32::from(t.acento));
+        }
     }
 
-    fn variables(&self, ui: &mut Ui, depth: usize, choices: &mut Choices) {
+    fn variables(&self, ui: &mut Ui, depth: usize, star: &Option<Star>, choices: &mut Choices) {
         let t = self.theme;
-        let f = self.trace.frame(self.step, depth).unwrap();
+        let Some(f) = self.trace.frame(self.step, depth) else { return };
+        let is_star = |n: &str| star.as_ref().is_some_and(|s| s.is(depth, n));
         if f.vars.is_empty() {
-            ui.label(self.soft("Todavía no hay variables".into()));
+            ui.label(soft(t, "Todavía no hay variables").size(12.5 * self.scale));
             return;
         }
-        // Solo se compara si el paso anterior tenía esa misma llamada abierta.
-        let prev = self.step.checked_sub(1).filter(|p| {
-            self.trace.frame(*p, depth).is_some_and(|g| g.name == f.name)
-                && self.trace.steps[self.step].event != Event::Call
-        });
-        let before = |name: &str| prev.and_then(|p| self.trace.var(p, depth, name));
-        let all = || f.vars.iter().map(|(n, id)| (n.as_str(), &self.trace.values[*id]));
-
-        // Si «actual» es un nodo que ya se ve dentro de «raiz», no se dibuja dos veces.
-        let linked: Vec<(&str, Vec<u32>)> = all().map(|(n, v)| (n, node_ids(v))).filter(|(_, i)| !i.is_empty()).collect();
-        let nested = |name: &str| {
-            let Some(me) = linked.iter().position(|(n, _)| *n == name) else { return false };
-            linked.iter().enumerate().any(|(k, (_, ids))| {
-                k != me && ids.contains(&linked[me].1[0]) && (ids[0] != linked[me].1[0] || k < me)
-            })
-        };
-        let small = |n: &str, v: &Value| v.is_scalar() || nested(n);
+        let small = self.small(depth, star.as_ref());
+        let is_small = |n: &str| small.iter().any(|s| s == n);
+        let before = |name: &str| self.before(depth, name);
 
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 5.0);
-            for (name, v) in all().filter(|(n, v)| small(n, v)) {
-                let changed = prev.is_some() && before(name) != Some(v);
-                let (fill, ink): (Color32, Color32) = if changed {
-                    (t.cambia.into(), Color32::from_rgb(28, 22, 8))
-                } else {
-                    (t.casilla.into(), t.texto.into())
-                };
-                let text = match v {
-                    Value::Obj { c, .. } => format!("{name} → {c} {}", v.object_label()),
-                    v => format!("{name} = {}", v.quoted(40)),
-                };
-                let font = egui::FontId::monospace(13.0 * self.scale);
-                let g = ui.painter().layout_no_wrap(text, font, ink);
-                let (r, _) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 6.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, 4.0, fill);
-                ui.painter().galley(r.min + egui::vec2(7.0, 3.0), g, ink);
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for (name, v) in self.vars(depth).filter(|(n, _)| is_small(n)) {
+                let changed = self.prev(depth).is_some() && before(name) != Some(v);
+                self.chip(ui, name, v, changed);
             }
         });
 
-        let steps = &self.trace.steps[self.step];
-        let active_name = self.trace.frame(self.step, steps.frames.len() - 1).map_or("", |f| &f.name);
         // Matrices y grafos primero: suelen ser el centro del algoritmo.
-        let mut big: Vec<_> = all().filter(|(n, v)| !small(n, v)).collect();
-        big.sort_by_key(|(n, v)| !self.visualizers.iter().any(|d| d.score(n, v) >= 80));
+        let mut big: Vec<_> = self.vars(depth).filter(|(n, _)| !is_small(n) && !is_star(n)).collect();
+        big.sort_by_key(|(n, v)| self.score(n, v) < MAIN);
         // Lo que ya se dibujó en la función activa no se repite abajo.
-        let last = self.trace.steps[self.step].frames.len() - 1;
+        let last = self.top();
         let shown: Vec<usize> = if depth == last {
             vec![]
         } else {
-            self.trace.frame(self.step, last).map(|f| f.vars.iter().map(|(_, id)| *id).collect()).unwrap_or_default()
+            let star_id = star.as_ref().and_then(|s| {
+                self.trace.frame(self.step, s.depth)?.vars.iter().find(|(m, _)| *m == s.name).map(|(_, id)| *id)
+            });
+            let active = self.trace.frame(self.step, last).into_iter().flat_map(|f| f.vars.iter().map(|(_, id)| *id));
+            active.chain(star_id).collect()
         };
         for (name, v) in big {
             if f.vars.iter().any(|(n, id)| n == name && shown.contains(id)) {
-                ui.label(self.soft(format!("{name}: igual que arriba")));
+                ui.label(soft(t, format!("{name}: igual que arriba")).size(12.5 * self.scale));
                 continue;
             }
-            // La lista global «grafo» también se ilumina si la función activa la usa
-            // y no tiene una variable propia con ese nombre.
-            let visible = depth == steps.frames.len() - 1
-                || (depth == 0 && self.trace.var(self.step, steps.frames.len() - 1, name).is_none());
-            let accesses = self
-                .program
-                .accesses
-                .iter()
-                .filter(|a| visible && a.base == name && a.func == active_name)
-                .collect();
-            let view = VarView {
-                name,
-                value: v,
-                before: before(name),
-                trace: self.trace,
-                step: self.step,
-                depth,
-                accesses,
-                line: if steps.event == Event::Line { steps.line } else { 0 },
-                theme: t,
-                scale: self.scale,
-                t: self.t,
-                stage: self.stage,
-            };
-            ui.add_space(7.0);
-            self.drawing(ui, &view, (f.name.clone(), name.to_string()), choices);
+            self.variable(ui, depth, name, v, "", choices);
         }
     }
 
-    fn drawing(&self, ui: &mut Ui, view: &VarView, key: (String, String), choices: &mut Choices) {
+    /// Paso anterior, si tenía abierta esa misma llamada.
+    fn prev(&self, depth: usize) -> Option<usize> {
+        let f = self.trace.frame(self.step, depth)?;
+        self.step.checked_sub(1).filter(|p| {
+            self.trace.frame(*p, depth).is_some_and(|g| g.name == f.name)
+                && (self.trace.steps[self.step].event != Event::Call || depth < self.top())
+        })
+    }
+
+    fn before(&self, depth: usize, name: &str) -> Option<&Value> {
+        self.trace.var(self.prev(depth)?, depth, name)
+    }
+
+    /// Un dato simple: nombre en gris y valor en claro. Si cambió, se enciende.
+    fn chip(&self, ui: &mut Ui, name: &str, v: &Value, changed: bool) {
+        let t = self.theme;
+        let font = FontId::monospace(13.0 * self.scale);
+        let dark = Color32::from_rgb(30, 22, 6);
+        let (soft, ink): (Color32, Color32) =
+            if changed { (dark.gamma_multiply(0.75), dark) } else { (t.texto_suave.into(), t.texto.into()) };
+        let label = ui.painter().layout_no_wrap(name.into(), font.clone(), soft);
+        let value = ui.painter().layout_no_wrap(v.brief(40), font, ink);
+        let gap = 8.0;
+        let size = vec2(label.size().x + gap + value.size().x + 18.0, label.size().y + 8.0);
+        let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+        // El cambio entra con un pequeño salto.
+        let pop = if changed { 1.0 - self.t } else { 0.0 };
+        ui.painter().rect_filled(r.expand(pop * 3.0), 7.0, if changed { t.cambia } else { t.casilla });
+        let left = label.size().x;
+        ui.painter().galley(r.min + vec2(9.0, 4.0), label, soft);
+        ui.painter().galley(r.min + vec2(9.0 + left + gap, 4.0), value, ink);
+    }
+
+    /// Una variable con dibujo propio.
+    fn variable(&self, ui: &mut Ui, depth: usize, name: &str, v: &Value, note: &str, choices: &mut Choices) {
+        let top = self.top();
+        let step = &self.trace.steps[self.step];
+        // Una variable global también se ilumina si la función activa la usa y no
+        // tiene otra con ese nombre.
+        let from_top = depth == 0 && self.trace.var(self.step, top, name).is_none();
+        let func = self.func(if from_top { top } else { depth });
+        let accesses = self.program.accesses.iter().filter(|a| a.base == name && a.func == func).collect();
+        // Un texto se dibuja como sus letras.
+        let letters = |v: &Value| match v {
+            Value::Str { v, .. } => {
+                let i: Vec<Value> = v.chars().take(120).map(|c| Value::Str { v: c.into(), d: false }).collect();
+                Value::Seq { t: "texto".into(), len: v.chars().count(), i }
+            }
+            v => v.clone(),
+        };
+        let (now, old);
+        let (value, before) = if matches!(v, Value::Str { .. }) {
+            now = letters(v);
+            old = self.before(depth, name).map(letters);
+            (&now, old.as_ref())
+        } else {
+            (v, self.before(depth, name))
+        };
+        let view = VarView {
+            name,
+            value,
+            before,
+            trace: self.trace,
+            step: self.step,
+            depth,
+            accesses,
+            line: if step.event == Event::Line && (depth == top || from_top) { step.line } else { 0 },
+            theme: self.theme,
+            scale: self.scale,
+            t: self.t,
+            stage: self.stage,
+        };
+        let key = (self.func(depth).to_string(), name.to_string());
+        self.drawing(ui, &view, key, note, choices);
+    }
+
+    fn drawing(&self, ui: &mut Ui, view: &VarView, key: (String, String), note: &str, choices: &mut Choices) {
+        let t = self.theme;
         let mut options: Vec<&dyn Visualizer> = self
             .visualizers
             .iter()
@@ -188,22 +323,36 @@ impl DataView<'_> {
         options.sort_by_key(|d| std::cmp::Reverse(d.score(view.name, view.value)));
         let chosen = choices.get(&key).and_then(|c| options.iter().find(|d| d.name() == c));
         let draw = *chosen.unwrap_or(&options[0]);
+        let count = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         let size = match view.value {
-            Value::Seq { len, .. } | Value::Map { len, .. } => format!("{len} elementos"),
+            Value::Seq { t, len, .. } if t == "texto" => count(*len, "letra", "letras"),
+            Value::Seq { len, .. } | Value::Map { len, .. } => count(*len, "elemento", "elementos"),
             Value::Obj { c, .. } => c.clone(),
             _ => String::new(),
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(view.name).monospace().strong().size(13.0 * self.scale));
-            ui.label(self.soft(size));
-            ui.menu_button(self.soft(format!("{} ⏷", draw.name())), |ui| {
-                for d in &options {
-                    if ui.selectable_label(d.name() == draw.name(), d.name()).clicked() {
-                        choices.insert(key.clone(), d.name().into());
-                        ui.close_menu();
-                    }
-                }
-            });
+            let font = FontId::monospace(13.5 * self.scale);
+            let w = text_width(ui, view.name, &font);
+            let (r, _) = ui.allocate_exact_size(vec2(w, 22.0 * self.scale), Sense::hover());
+            ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, view.name, font, t.texto.into());
+            let info = [size.as_str(), note].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(", ");
+            ui.label(soft(t, info).size(12.5 * self.scale));
+            if options.len() > 2 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = soft(t, format!("{} {}", draw.name(), egui_phosphor::regular::CARET_DOWN));
+                    ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    ui.menu_button(text.size(12.5), |ui| {
+                        for d in &options {
+                            if ui.selectable_label(d.name() == draw.name(), d.name()).clicked() {
+                                choices.insert(key.clone(), d.name().into());
+                                ui.close_menu();
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("Dibujarlo de otra forma");
+                });
+            }
         });
         draw.draw(ui, view);
     }

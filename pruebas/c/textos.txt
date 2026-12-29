@@ -1,0 +1,16 @@
+hola mundo 10 50
+HOLA MUNDO
+ODNUM ALOH
+1 0
+1 1 0
+.txt ritmo
+[uno][dos][tres]
+a2 c1 g1 i1 m1 n1 o2 p1 r2 
+007-x-2.2 9 -42 3.75
+lun mar mie
+cdf 12
+3 12+30
+Copia
+*****
+1 0 q
+tab	fin\ "comillas" A A ñandú

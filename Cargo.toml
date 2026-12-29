@@ -1,6 +1,6 @@
 [package]
 name = "tutor_algorithm"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.81"
 description = "IDE de Python para ver algoritmos: bloques, codigo y ejecucion paso a paso"
@@ -14,6 +14,8 @@ serde_json = "1"
 sha2 = "0.10"
 tree-sitter = "0.24"
 tree-sitter-python = "0.23"
+tree-sitter-c = "0.23"
+egui-phosphor = { version = "0.9", default-features = false, features = ["regular", "fill"] }
 ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "proxy-from-env", "json"] }
 
 [profile.release]
