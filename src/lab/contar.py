@@ -87,7 +87,13 @@ def principal():
 
 # Un algoritmo recursivo con miles de datos necesita más pila que la normal.
 sys.setrecursionlimit(12000)
-threading.stack_size(256 << 20)
+# Cada sistema admite un máximo distinto (en Windows, menos de 256 MB).
+for megas in (240, 64, 0):
+    try:
+        threading.stack_size(megas << 20)
+        break
+    except (ValueError, RuntimeError):
+        pass
 hilo = threading.Thread(target=principal)
 hilo.start()
 hilo.join()
