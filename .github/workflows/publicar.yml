@@ -1,0 +1,49 @@
+# El botón para publicar: Actions → Publicar versión → Run workflow.
+# Compila, prueba y deja los programas en Releases con el número de Cargo.toml.
+# Desde ese momento, las apps instaladas ofrecen la actualización.
+name: Publicar versión
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  revisar:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          V=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" > /dev/null 2>&1; then
+            echo "::error::La versión $V ya está publicada. Sube el número en Cargo.toml y agrega sus novedades en CAMBIOS.md."
+            exit 1
+          fi
+
+  compilar:
+    needs: revisar
+    uses: ./.github/workflows/compilar.yml
+
+  publicar:
+    needs: [revisar, compilar]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      V: ${{ needs.revisar.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tutor_algorithm-*
+          path: salida
+          merge-multiple: true
+      - run: |
+          awk -v v="## $V" '$0==v{on=1;next} /^## /{on=0} on' CAMBIOS.md > notas.md
+          gh release create "v$V" salida/* --target "$GITHUB_SHA" --title "Tutor_Algorithm $V" --notes-file notas.md
+          echo "Publicada la versión $V: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/v$V" >> "$GITHUB_STEP_SUMMARY"

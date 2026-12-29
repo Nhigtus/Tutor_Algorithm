@@ -22,9 +22,7 @@ void hundir(int monticulo[], int i, int n) {
     }
 }
 
-int main(void) {
-    int monticulo[] = {4, 10, 3, 5, 1, 8};
-    int n = 6;
+void heapsort(int monticulo[], int n) {
     for (int i = n / 2 - 1; i >= 0; i--) {
         hundir(monticulo, i, n);
     }
@@ -34,7 +32,12 @@ int main(void) {
         monticulo[fin] = t;
         hundir(monticulo, 0, fin);
     }
-    for (int i = 0; i < n; i++) {
+}
+
+int main(void) {
+    int monticulo[] = {4, 10, 3, 5, 1, 8};
+    heapsort(monticulo, 6);
+    for (int i = 0; i < 6; i++) {
         printf("%d ", monticulo[i]);
     }
     printf("\n");

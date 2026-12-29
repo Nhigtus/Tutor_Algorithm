@@ -1,6 +1,7 @@
 //! Ventana principal: une documento, ejecución y paneles.
 //! Aquí está la lógica; el aspecto está en `layout.rs`.
 
+mod lab;
 mod layout;
 
 use crate::doc::{edit, Program};
@@ -21,6 +22,32 @@ use std::sync::Arc;
 
 pub const NAME: &str = "Tutor_Algorithm";
 
+/// Las cuatro cosas que se pueden hacer con un algoritmo.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum Mode {
+    /// Bloques, código y datos.
+    #[default]
+    Build,
+    /// Los dibujos ocupan casi toda la ventana.
+    Watch,
+    /// Cómo crece el trabajo con los datos.
+    Measure,
+    /// Dos algoritmos lado a lado.
+    Compare,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 4] = [Mode::Build, Mode::Watch, Mode::Measure, Mode::Compare];
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Build => "Construir",
+            Mode::Watch => "Ver",
+            Mode::Measure => "Medir",
+            Mode::Compare => "Comparar",
+        }
+    }
+}
+
 /// Lo que se recuerda al cerrar.
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -34,8 +61,9 @@ struct Session {
     speed: f32,
     palette: bool,
     auto_check: bool,
-    /// Vista «Escena»: los dibujos ocupan casi toda la ventana.
-    stage: bool,
+    mode: Mode,
+    /// En C: ver la pila y el montón en vez de los dibujos.
+    memory: bool,
     blocks: bool,
     console: bool,
     recent: Vec<PathBuf>,
@@ -53,7 +81,8 @@ impl Default for Session {
             speed: 3.0,
             palette: true,
             auto_check: true,
-            stage: false,
+            mode: Mode::Build,
+            memory: false,
             blocks: true,
             console: true,
             recent: vec![],
@@ -106,6 +135,8 @@ pub struct App {
     library_lang: Option<Lang>,
     search: String,
     shown_title: String,
+    lab: lab::Lab,
+    capture: Option<Capture>,
 }
 
 impl App {
@@ -127,7 +158,10 @@ impl App {
                 Err(e) => notice = Some(format!("No se pudo abrir {}: {e}", f.display())),
             }
         }
-        s.stage |= args.stage;
+        s.memory |= args.memory;
+        if let Some(m) = args.mode {
+            s.mode = m;
+        }
         if let Some(t) = args.theme {
             s.theme = t;
         }
@@ -162,6 +196,8 @@ impl App {
             library_lang: None,
             search: String::new(),
             shown_title: String::new(),
+            lab: lab::Lab::default(),
+            capture: args.capture.map(Capture::new),
             s,
         };
         cc.egui_ctx.set_fonts(theme::fonts());
@@ -174,6 +210,14 @@ impl App {
         if args.run {
             app.start(&cc.egui_ctx);
         }
+        app.enter_compare();
+        if let Some((a, b)) = args.compare {
+            app.library = false;
+            app.compare_names(&a, &b);
+            app.start_race(&cc.egui_ctx);
+        } else if args.run && app.s.mode == Mode::Measure {
+            app.start_measure(&cc.egui_ctx, None);
+        }
         app
     }
 
@@ -185,7 +229,9 @@ impl App {
 
     /// No hay nada que perder: el archivo está como recién creado.
     fn is_blank(&self) -> bool {
-        self.s.text.trim().is_empty() || Lang::ALL.iter().any(|l| l.starter() == self.s.text)
+        // Hasta la 0.4 el archivo nuevo decía «en la biblioteca».
+        let text = self.s.text.replace("o abre uno en la biblioteca.", "o elige uno en «Algoritmos».");
+        text.trim().is_empty() || Lang::ALL.iter().any(|l| l.starter() == text)
     }
 
     /// Ejemplo de la biblioteca que está abierto, si no se ha cambiado.
@@ -264,6 +310,7 @@ impl App {
         self.interaction.cancel();
         self.s.dirty = true;
         self.stop();
+        self.lab.forget();
         self.reparse();
     }
 
@@ -280,28 +327,14 @@ impl App {
         self.stop();
         self.s.palette = false; // deja ver los bloques mientras se ejecuta
         self.notice = None;
+        if self.python.is_none() && self.s.lang == Lang::Python {
+            self.python = runner::find_python(); // quizá lo acaban de instalar
+        }
         let wake = ctx.clone();
-        let wake = move || wake.request_repaint();
-        let run = match self.s.lang {
-            Lang::C => Run::start_c(&self.s.text, wake),
-            Lang::Python => {
-                if self.python.is_none() {
-                    self.python = runner::find_python(); // quizá lo acaban de instalar
-                }
-                let Some(py) = &self.python else {
-                    self.notice = Some(
-                        "No encontré Python 3.8 o superior. En Windows descárgalo de python.org y marca «Add Python to PATH». \
-                         En Linux instala el paquete python3. Luego ejecuta otra vez. Para C no hace falta instalar nada."
-                            .into(),
-                    );
-                    return;
-                };
-                Run::start_python(py, &self.s.text, self.s.file.as_deref(), wake)
-            }
-        };
+        let run = Run::start(self.s.lang, self.python.as_ref(), &self.s.text, self.s.file.as_deref(), move || wake.request_repaint());
         match run {
             Ok(r) => self.run = Some(r),
-            Err(e) => self.notice = Some(format!("No se pudo iniciar la ejecución: {e}")),
+            Err(e) => self.notice = Some(e),
         }
     }
 
@@ -322,6 +355,8 @@ impl App {
         self.library = false;
         self.library_lang = None;
         self.s.lang = lang;
+        // En blanco se empieza arrastrando bloques; con código, estorban.
+        self.s.palette = text == lang.starter();
         if let Some(f) = &file {
             self.remember(f.clone());
         }
@@ -331,6 +366,8 @@ impl App {
         self.s.dirty = false;
         self.notice = None;
         self.choices.clear();
+        self.lab = lab::Lab::default();
+        self.enter_compare();
         self.history = History::new(&self.s.text);
         self.interaction.cancel();
         self.program = Program::default();
@@ -431,13 +468,17 @@ impl App {
             self.library = !self.library;
         }
         if hit(Modifiers::NONE, Key::F6) {
-            self.s.stage = !self.s.stage;
+            self.go_mode(if self.s.mode == Mode::Watch { Mode::Build } else { Mode::Watch });
         }
         if hit(Modifiers::NONE, Key::F5) {
             self.library = false;
-            self.start(ctx);
+            match self.s.mode {
+                Mode::Measure => self.start_measure(ctx, None),
+                Mode::Compare => self.start_race(ctx),
+                _ => self.start(ctx),
+            }
         }
-        if self.steps() > 0 {
+        if self.steps() > 0 && matches!(self.s.mode, Mode::Build | Mode::Watch) {
             if hit(Modifiers::NONE, Key::F9) {
                 self.go(self.step.saturating_sub(1));
             }
@@ -447,6 +488,17 @@ impl App {
             if hit(Modifiers::NONE, Key::F11) {
                 self.go(self.run.as_ref().unwrap().trace.step_over(self.step));
             }
+        }
+    }
+
+    fn go_mode(&mut self, m: Mode) {
+        self.s.mode = m;
+        self.library = false;
+        if m == Mode::Compare {
+            self.enter_compare();
+        }
+        if matches!(m, Mode::Measure | Mode::Compare) {
+            self.playing = false;
         }
     }
 
@@ -498,6 +550,47 @@ impl App {
         t * t * (3.0 - 2.0 * t)
     }
 
+}
+
+/// Con `--captura archivo.png`: dibuja la ventana, la guarda como imagen y se cierra.
+/// Sirve para la documentación y para comprobar que la app abre en cada sistema.
+struct Capture {
+    path: PathBuf,
+    frames: u32,
+    renderer: String,
+}
+
+impl Capture {
+    fn new(path: PathBuf) -> Capture {
+        Capture { path, frames: 0, renderer: String::new() }
+    }
+}
+
+impl App {
+    fn capturing(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let busy = self.run.as_ref().is_some_and(Run::active) || self.arrived.is_some() || self.lab_busy();
+        let Some(c) = &mut self.capture else { return };
+        ctx.request_repaint();
+        if c.renderer.is_empty() {
+            use eframe::glow::HasContext;
+            c.renderer = frame.gl().map_or("?".into(), |gl| unsafe { gl.get_parameter_string(eframe::glow::RENDERER) });
+        }
+        c.frames = if busy { 0 } else { c.frames + 1 };
+        if c.frames == 40 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+        }
+        let shot = ctx.input(|i| i.raw.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+        let Some(img) = shot else { return };
+        let colors: std::collections::HashSet<_> = img.pixels.iter().collect();
+        let (w, h) = (img.size[0] as u32, img.size[1] as u32);
+        let saved = image::save_buffer(&c.path, img.as_raw(), w, h, image::ColorType::Rgba8);
+        println!("Ventana de {w} x {h}, {} colores, dibujada con {}. {}", colors.len(), c.renderer, match saved {
+            Ok(()) => format!("Guardada en {}", c.path.display()),
+            Err(e) => format!("No se pudo guardar: {e}"),
+        });
+        self.capture = None;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
 }
 
 /// Saltos de línea de Windows y tabuladores no deben confundir al editor.

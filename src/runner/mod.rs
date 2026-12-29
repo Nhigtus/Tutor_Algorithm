@@ -4,7 +4,6 @@ pub mod calls;
 pub mod errors;
 pub mod trace;
 
-#[cfg(test)]
 use crate::lang::Lang;
 use serde::Deserialize;
 use std::io::{BufRead, BufReader, Write};
@@ -14,8 +13,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use trace::{ErrorInfo, FrameSnap, Step, Trace, Value};
 
 const MOTOR: &str = include_str!("motor.py");
+/// Python recibe el programa auxiliar por su entrada, dentro de un JSON.
 const ARRANQUE: &str = "import sys,json;M=json.loads(sys.stdin.readline());\
 exec(compile(M['motor'],'<tutor>','exec'),{'__name__':'tutor','M':M})";
+
+pub const NO_PYTHON: &str = "No encontré Python 3.8 o superior. En Windows descárgalo de python.org y marca «Add Python to PATH». \
+    En Linux instala el paquete python3. Luego ejecuta otra vez. Para C no hace falta instalar nada.";
 
 /// Límite de pasos: detiene ciclos infinitos sin agotar la memoria.
 pub const MAX_STEPS: usize = 20_000;
@@ -36,6 +39,19 @@ fn command(program: &str) -> Command {
         c.creation_flags(0x0800_0000); // sin ventana de consola
     }
     c
+}
+
+impl Python {
+    /// Lanza un programa auxiliar nuestro. La primera línea que espera es la orden.
+    pub fn launch(&self) -> std::io::Result<Child> {
+        command(&self.program)
+            .args(&self.args)
+            .args(["-X", "utf8", "-u", "-c", ARRANQUE])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+    }
 }
 
 /// Busca un Python 3.8 o superior. `TUTOR_PYTHON` permite indicar otro.
@@ -69,7 +85,15 @@ pub fn find_python() -> Option<Python> {
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "lowercase")]
 enum Msg {
-    Batch { v: Vec<Value>, f: Vec<FrameSnap>, s: Vec<Step>, o: String },
+    Batch {
+        v: Vec<Value>,
+        f: Vec<FrameSnap>,
+        s: Vec<Step>,
+        o: String,
+        /// Bloques y mapas de memoria, solo de C.
+        #[serde(skip)]
+        m: (Vec<trace::Block>, Vec<Vec<usize>>),
+    },
     Input {},
     Error { c: String, m: String, l: usize },
     End {
@@ -113,7 +137,7 @@ struct Bridge<W: Fn()> {
 
 impl<W: Fn()> crate::c::Io for Bridge<W> {
     fn batch(&mut self, b: crate::c::Batch) -> bool {
-        let ok = self.tx.send(Some(Msg::Batch { v: b.values, f: b.frames, s: b.steps, o: b.output })).is_ok();
+        let ok = self.tx.send(Some(Msg::Batch { v: b.values, f: b.frames, s: b.steps, o: b.output, m: (b.blocks, b.maps) })).is_ok();
         (self.wake)();
         ok
     }
@@ -160,13 +184,7 @@ impl Run {
         file: Option<&Path>,
         wake: impl Fn() + Send + 'static,
     ) -> std::io::Result<Run> {
-        let mut child = command(&py.program)
-            .args(&py.args)
-            .args(["-X", "utf8", "-u", "-c", ARRANQUE])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
+        let mut child = py.launch()?;
         let mut stdin = child.stdin.take().unwrap();
         let order = serde_json::json!({
             "motor": MOTOR, "source": source, "max_steps": MAX_STEPS,
@@ -192,6 +210,20 @@ impl Run {
         Ok(Run { trace: Trace::default(), status: Status::Running, engine: Engine::Python { child, stdin }, rx })
     }
 
+    pub fn start(
+        lang: Lang,
+        py: Option<&Python>,
+        source: &str,
+        file: Option<&Path>,
+        wake: impl Fn() + Send + 'static,
+    ) -> Result<Run, String> {
+        let run = match lang {
+            Lang::C => Run::start_c(source, wake),
+            Lang::Python => Run::start_python(py.ok_or(NO_PYTHON)?, source, file, wake),
+        };
+        run.map_err(|e| format!("No se pudo iniciar la ejecución: {e}"))
+    }
+
     pub fn active(&self) -> bool {
         matches!(self.status, Status::Running | Status::WaitingInput)
     }
@@ -201,7 +233,9 @@ impl Run {
         let was_active = self.active();
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Some(Msg::Batch { v, f, s, o }) => {
+                Some(Msg::Batch { v, f, s, o, m }) => {
+                    self.trace.blocks.extend(m.0);
+                    self.trace.maps.extend(m.1);
                     self.trace.values.extend(v);
                     self.trace.frames.extend(f);
                     self.trace.steps.extend(s);

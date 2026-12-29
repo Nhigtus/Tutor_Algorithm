@@ -6,7 +6,7 @@ use crate::lang::Lang;
 use crate::runner::calls::CallTree;
 use crate::runner::trace::{Event, Trace, Value};
 use crate::theme::{strong, Theme};
-use crate::viz::tree::node_ids;
+use crate::viz::tree::{is_chain, node_ids};
 use crate::viz::{text_width, VarView, Visualizer};
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontId, Margin, Rect, RichText, Sense, Ui};
 use std::collections::HashMap;
@@ -95,10 +95,14 @@ impl DataView<'_> {
         let find = |min: u8, d: usize| {
             let small = self.small(d, None);
             let big = self.vars(d).filter(|(n, _)| !small.iter().any(|s| s == n));
-            let best = big.map(|(n, v)| (self.score(n, v), n, v)).filter(|b| b.0 >= min).max_by_key(|b| b.0)?;
-            Some(Star { depth: d, name: best.1.into(), ids: node_ids(best.2) })
+            // Entre dos árboles, el más grande; las listas enlazadas se turnan, así que no cuentan.
+            let nodes = |v: &Value| if is_chain(v) { 1 } else { node_ids(v).len() };
+            let best = big.map(|(n, v)| (self.score(n, v), n, v)).filter(|b| b.0 >= min).max_by_key(|b| (b.0, nodes(b.2)))?;
+            Some((best.0, Star { depth: d, name: best.1.into(), ids: node_ids(best.2) }))
         };
-        let mut star = (0..=top).rev().find_map(|d| find(MAIN, d)).or_else(|| (0..=top).rev().find_map(|d| find(2, d)))?;
+        // Gana el dibujo más importante; si empatan, el de la función más reciente.
+        let main = (0..=top).filter_map(|d| find(MAIN, d)).max_by_key(|s| (s.0, s.1.depth));
+        let mut star = main.or_else(|| (0..=top).rev().find_map(|d| find(2, d)))?.1;
         if let Some(root) = star.ids.first().copied() {
             for d in 0..=top {
                 for (n, v) in self.vars(d) {
@@ -112,20 +116,62 @@ impl DataView<'_> {
         Some(star)
     }
 
+    /// ¿Hay un grafo, un árbol o una matriz en el centro?
+    pub fn has_main(&self) -> bool {
+        self.star().is_some_and(|s| self.vars(s.depth).any(|(n, v)| n == s.name && self.score(n, v) >= MAIN))
+    }
+
+    /// Solo la estructura principal, para mirar dos algoritmos a la vez.
+    pub fn only_star(&self, ui: &mut Ui, choices: &mut Choices) {
+        if let Some(s) = self.star() {
+            let v = self.vars(s.depth).find(|(n, _)| *n == s.name).unwrap().1;
+            self.variable(ui, s.depth, &s.name, v, "", choices);
+        }
+    }
+
+    /// Una variable concreta. Si la función activa trabaja con ese mismo dato, se
+    /// dibuja desde ella: así se ven sus índices.
+    pub fn only(&self, ui: &mut Ui, depth: usize, name: &str, choices: &mut Choices) {
+        let Some((_, id)) = self.trace.frame(self.step, depth).and_then(|f| f.vars.iter().find(|(n, _)| n == name)) else { return };
+        let same = |d: usize| Some((d, self.trace.frame(self.step, d)?.vars.iter().find(|(_, i)| i == id)?.0.as_str()));
+        let (d, n) = (depth..=self.top()).rev().find_map(same).unwrap_or((depth, name));
+        self.variable(ui, d, n, &self.trace.values[*id], "", choices);
+    }
+
     /// Devuelve un paso si el usuario eligió ir a una llamada del árbol.
     pub fn show(&self, ui: &mut Ui, choices: &mut Choices) -> Option<usize> {
         ui.spacing_mut().item_spacing.y = 8.0;
         let mut go = None;
-        let top = self.top();
         let star = self.star();
-        if self.calls.calls.first().is_some_and(|c| c.start <= self.step) {
-            let title = RichText::new("Árbol de llamadas").family(strong()).size(14.0 * self.scale.min(1.15));
-            egui::CollapsingHeader::new(title).default_open(true).show_unindented(ui, |ui| {
-                go = super::calls::show(ui, self.calls, self.step, self.t, self.theme, self.scale, self.moved);
+        // Con espacio, el dibujo principal va a la izquierda y las variables a la derecha.
+        let main = star.as_ref().is_some_and(|s| self.vars(s.depth).any(|(n, v)| n == s.name && self.score(n, v) >= MAIN && !is_chain(v)));
+        if self.stage && main && ui.available_width() > 820.0 {
+            ui.spacing_mut().item_spacing.x = 18.0;
+            let total = ui.available_width();
+            ui.horizontal_top(|ui| {
+                let part = |ui: &mut Ui, w: f32, draw: &mut dyn FnMut(&mut Ui)| {
+                    ui.allocate_ui_with_layout(vec2(w, 10.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.set_width(w);
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        draw(ui);
+                    });
+                };
+                let left = (total * 0.6).round();
+                part(ui, left, &mut |ui| go = self.center(ui, &star, choices));
+                part(ui, total - left - 18.0, &mut |ui| self.frames(ui, &star, choices));
             });
-            ui.add_space(4.0);
+            return go;
         }
-        if let Some(Star { depth: d, name, .. }) = &star {
+        go = self.center(ui, &star, choices).or(go);
+        self.frames(ui, &star, choices);
+        go
+    }
+
+    /// La estructura principal y, debajo, el árbol de llamadas.
+    fn center(&self, ui: &mut Ui, star: &Option<Star>, choices: &mut Choices) -> Option<usize> {
+        let mut go = None;
+        let top = self.top();
+        if let Some(Star { depth: d, name, .. }) = star {
             let v = self.vars(*d).find(|(n, _)| n == name).unwrap().1;
             let note = if *d == top || (*d == 0 && self.program.lang == Lang::Python) {
                 String::new()
@@ -137,7 +183,20 @@ impl DataView<'_> {
             self.variable(ui, *d, name, v, &note, choices);
             ui.add_space(4.0);
         }
-        self.frame(ui, top, &star, choices, true);
+        if self.calls.calls.first().is_some_and(|c| c.start <= self.step) {
+            let title = RichText::new("Árbol de llamadas").family(strong()).size(14.0 * self.scale.min(1.15));
+            egui::CollapsingHeader::new(title).default_open(true).show_unindented(ui, |ui| {
+                go = super::calls::show(ui, self.calls, self.step, self.t, self.theme, self.scale, self.moved);
+            });
+            ui.add_space(4.0);
+        }
+        go
+    }
+
+    /// La función activa, las que esperan y las variables globales.
+    fn frames(&self, ui: &mut Ui, star: &Option<Star>, choices: &mut Choices) {
+        let top = self.top();
+        self.frame(ui, top, star, choices, true);
         let waiting = top.saturating_sub(1);
         if waiting > 0 {
             ui.add_space(2.0);
@@ -146,16 +205,15 @@ impl DataView<'_> {
                 let title = RichText::new(self.trace.call_text(self.step, d)).monospace().size(12.5 * self.scale);
                 egui::CollapsingHeader::new(title)
                     .id_salt(("marco", d))
-                    .show(ui, |ui| self.variables(ui, d, &star, choices));
+                    .show(ui, |ui| self.variables(ui, d, star, choices));
             }
             if waiting > MAX_WAITING {
                 ui.label(soft(self.theme, format!("… y {} más", waiting - MAX_WAITING)));
             }
         }
         if top > 0 && self.vars(0).any(|(n, _)| !star.as_ref().is_some_and(|s| s.is(0, n))) {
-            self.frame(ui, 0, &star, choices, false);
+            self.frame(ui, 0, star, choices, false);
         }
-        go
     }
 
     fn title(&self, depth: usize) -> String {

@@ -3,7 +3,7 @@
 //! por eso puede explicar los errores que un compilador normal deja pasar.
 
 use super::lex::Fail;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// Sin valor, en cero sin que nadie lo escribiera, o escrito por el programa.
@@ -35,8 +35,12 @@ pub struct Block {
 #[derive(Default)]
 pub struct Memory {
     pub blocks: BTreeMap<u64, Block>,
+    /// Trozos de malloc que siguen vivos.
+    pub heap: BTreeSet<u64>,
     next: u64,
     used: usize,
+    /// No conservar lo liberado: ahorra memoria en programas largos.
+    pub forget: bool,
 }
 
 fn err<T>(class: &'static str, msg: String, line: usize) -> Result<T, Fail> {
@@ -51,6 +55,9 @@ impl Memory {
         }
         let base = self.next.max(1 << 32);
         self.next = (base + size as u64 + GAP).next_multiple_of(16);
+        if let Kind::Heap(_) = kind {
+            self.heap.insert(base);
+        }
         self.blocks.insert(base, Block { base, data: vec![0; size], state: vec![state; size], kind, live: true });
         Ok(base)
     }
@@ -59,6 +66,10 @@ impl Memory {
         if let Some(b) = self.blocks.get_mut(&base).filter(|b| b.live) {
             b.live = false;
             self.used -= b.data.len();
+            self.heap.remove(&base);
+            if self.forget {
+                self.blocks.remove(&base);
+            }
         }
     }
 
@@ -143,7 +154,7 @@ impl Memory {
 
     /// Memoria pedida y nunca liberada: (bloques, bytes).
     pub fn leaks(&self) -> (usize, usize) {
-        let l = self.blocks.values().filter(|b| b.live && matches!(b.kind, Kind::Heap(_)));
+        let l = self.heap.iter().map(|b| &self.blocks[b]);
         l.fold((0, 0), |(n, s), b| (n + 1, s + b.data.len()))
     }
 }

@@ -32,10 +32,14 @@ def en_orden(nodo, salida):
         en_orden(nodo.der, salida)
 
 
-raiz = None
-for valor in [50, 30, 70, 20, 40, 60, 80]:
-    raiz = insertar(raiz, valor)
+def construir(valores):
+    raiz = None
+    for valor in valores:
+        raiz = insertar(raiz, valor)
+    return raiz
 
+
+raiz = construir([50, 30, 70, 20, 40, 60, 80])
 salida = []
 en_orden(raiz, salida)
 print("En orden:", salida)

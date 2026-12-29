@@ -31,11 +31,15 @@ int buscar(int clave) {
     return -1;
 }
 
-int main(void) {
-    int claves[] = {12, 7, 22, 5, 3};
-    for (int i = 0; i < 5; i++) {
+void llenar(int claves[], int n) {
+    for (int i = 0; i < n; i++) {
         insertar(claves[i]);
     }
+}
+
+int main(void) {
+    int claves[] = {12, 7, 22, 5, 3};
+    llenar(claves, 5);
     printf("12 aparece en %d pasos\n", buscar(12));
     for (int i = 0; i < TAM; i++) {
         while (tabla[i] != NULL) {

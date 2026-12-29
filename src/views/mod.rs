@@ -2,8 +2,10 @@
 
 pub mod blocks;
 pub mod calls;
+pub mod chart;
 pub mod data;
 pub mod editor;
 pub mod kit;
 pub mod library;
+pub mod memory;
 pub mod player;

@@ -5,7 +5,7 @@ ves como bloques, o armas los bloques y se escribe el código. Al ejecutarlo, av
 retrocedes paso a paso y ves cambiar listas, matrices, grafos, árboles y punteros, con
 la explicación de cada paso.
 
-![Dijkstra en la vista Escena](docs/escena.png)
+![Kruskal en la vista Ver: el grafo y sus conjuntos disjuntos](docs/ver.png)
 
 ## Instalar
 
@@ -25,23 +25,54 @@ esa consulta en los ajustes.
 
 ## Usar
 
-La **biblioteca** (Ctrl+L) trae 25 algoritmos listos. Si cambias entre Python y C con uno
-abierto, verás el mismo algoritmo en el otro lenguaje.
+**Algoritmos** (Ctrl+L) trae 38 listos para abrir. Si cambias entre Python y C con uno
+abierto, verás el mismo algoritmo en el otro lenguaje. Arriba están las cuatro cosas que
+puedes hacer con cada uno:
 
-![Árbol binario de búsqueda en C, en la vista Taller](docs/taller.png)
+- **Construir:** bloques, código y datos.
+- **Ver:** el dibujo en grande, para estudiar o exponer.
+- **Medir:** cuánto crece el trabajo con los datos y a qué complejidad se parece.
+- **Comparar:** dos algoritmos corren con los mismos datos.
 
-- **Taller:** bloques, código y datos.
-- **Escena:** el dibujo en grande, para estudiar o exponer.
-- **Línea de tiempo:** el relieve sube cuando el programa entra en una función o en un
-  ciclo. Arrástrala para ir a cualquier momento.
+![Construir: bloques, código y datos de Quicksort](docs/construir.png)
+
+La **línea de tiempo** sube cuando el programa entra en una función o en un ciclo.
+Arrástrala para ir a cualquier momento.
+
+### Medir
+
+![Quicksort crece como O(n log n)](docs/medir.png)
+
+Ejecuta tu función con 10, 20, 40… datos, cuenta las líneas que se ejecutan y busca la curva
+que mejor las explica. Los datos los fabrica sola, según lo que reciba la función: números,
+listas, textos, tablas o grafos. Con listas mide tres casos: al azar, en orden y al revés.
+
+Para poder medir, el algoritmo debe estar en una función que reciba sus datos, como
+`ordenar(lista)`, y el programa debe llamarla al menos una vez. El trabajo interno de
+funciones como `sorted()` cuenta como un solo paso; la app lo avisa.
+
+### Comparar
+
+![Inserción contra Quicksort](docs/comparar.png)
+
+Sirve con los algoritmos incluidos y con tu propio código, también entre Python y C.
+
+### La memoria en C
+
+![Una lista enlazada en la pila y el montón](docs/memoria.png)
+
+En C, el botón **Memoria** muestra la pila y el montón: qué guarda cada casilla, a dónde
+apunta cada puntero, qué ya se liberó y qué quedó perdido.
+
+### Teclado
 
 | Tecla | Acción |
 |---|---|
-| F5 | Ejecutar |
-| F6 | Cambiar entre Taller y Escena |
+| F5 | Ejecutar, medir o comparar |
+| F6 | Cambiar entre Construir y Ver |
 | F9 / F10 | Paso anterior / siguiente |
 | F11 | Siguiente sin entrar en las funciones |
-| Ctrl+L | Biblioteca |
+| Ctrl+L | Algoritmos |
 | Ctrl+Z / Ctrl+Y | Deshacer / rehacer |
 | Ctrl+S / Ctrl+O / Ctrl+N | Guardar / abrir / nuevo |
 
@@ -53,14 +84,17 @@ Significado de los colores en los datos: **relleno amarillo**, acaba de cambiar;
 El `×12` junto a un bloque es cuántas veces se ha ejecutado.
 
 Para que el dibujo reconozca mejor tus datos, usa nombres claros: `grafo` o `adyacencia`,
-`visitado`, `cola`, `distancia`, `previo` o `padre`; `izq`/`der` o `siguiente` en nodos;
-`monticulo` o `heap`; `tabla` o `hash`.
+`aristas`, `visitado`, `cola`, `distancia`, `previo`; `padre` en conjuntos disjuntos;
+`izq`/`der` o `siguiente` en nodos, y `altura` si es un AVL; `monticulo` o `heap`; `tabla` o
+`hash`.
 
 También se puede abrir desde la terminal:
 
     tutor_algorithm archivo.c --ejecutar     abrir y ejecutar
-    tutor_algorithm archivo.py --escena      abrir con los dibujos en grande
     tutor_algorithm archivo.py --paso 40     abrir en un paso exacto
+    tutor_algorithm archivo.py --vista medir --ejecutar
+    tutor_algorithm --comparar Inserción Quicksort
+    tutor_algorithm archivo.py --paso 40 --vista ver --captura foto.png
 
 ## Qué C entiende
 

@@ -191,6 +191,44 @@ pub enum Event {
     End,
 }
 
+/// Dónde vive un trozo de memoria de C.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Zone {
+    #[default]
+    Global,
+    /// Variable de la función en esa profundidad.
+    Stack(usize),
+    /// Pedida con malloc en esa línea.
+    Heap(usize),
+    /// Ya se liberó, pero alguien todavía la señala.
+    Freed,
+}
+
+/// Una casilla de memoria.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Cell {
+    /// Campo o posición; vacío si es el único dato.
+    pub label: String,
+    pub text: String,
+    /// Bloque y casilla a la que apunta.
+    pub to: Option<(u64, usize)>,
+    /// Todavía no tiene valor.
+    pub empty: bool,
+}
+
+/// Una variable o un trozo pedido con malloc, tal como está en la memoria.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Block {
+    pub base: u64,
+    pub zone: Zone,
+    pub name: String,
+    pub ty: String,
+    pub bytes: usize,
+    pub cells: Vec<Cell>,
+    /// Casillas que no se muestran.
+    pub more: usize,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(from = "(usize, u8, Vec<usize>, usize, i64)")]
 pub struct Step {
@@ -199,12 +237,14 @@ pub struct Step {
     pub frames: Vec<usize>,
     pub out_len: usize,
     pub returned: Option<usize>,
+    /// Mapa de la memoria en este paso; solo en C.
+    pub memory: Option<usize>,
 }
 
 impl From<(usize, u8, Vec<usize>, usize, i64)> for Step {
     fn from((line, e, frames, out_len, r): (usize, u8, Vec<usize>, usize, i64)) -> Self {
         let event = [Event::Line, Event::Call, Event::Return, Event::End][e.min(3) as usize];
-        Step { line, event, frames, out_len, returned: usize::try_from(r).ok() }
+        Step { line, event, frames, out_len, returned: usize::try_from(r).ok(), memory: None }
     }
 }
 
@@ -220,6 +260,9 @@ pub struct Trace {
     pub values: Vec<Value>,
     pub frames: Vec<FrameSnap>,
     pub steps: Vec<Step>,
+    pub blocks: Vec<Block>,
+    /// Los bloques que hay en cada mapa de memoria.
+    pub maps: Vec<Vec<usize>>,
     pub output: String,
     pub error: Option<ErrorInfo>,
     /// Aviso al terminar, como memoria sin liberar.
@@ -250,6 +293,11 @@ impl Trace {
             .map(|(n, id)| format!("{n}={}", self.values[*id].brief(16)))
             .collect();
         format!("{}({})", f.name, args.join(", "))
+    }
+
+    pub fn memory(&self, step: usize) -> Vec<&Block> {
+        let map = self.steps.get(step).and_then(|s| s.memory);
+        map.map_or(vec![], |m| self.maps[m].iter().map(|b| &self.blocks[*b]).collect())
     }
 
     pub fn output_at(&self, step: usize) -> &str {

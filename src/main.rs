@@ -5,6 +5,7 @@ mod c;
 mod doc;
 mod examples;
 mod history;
+mod lab;
 mod lang;
 mod narrate;
 mod runner;
@@ -25,11 +26,15 @@ pub struct Args {
     pub run: bool,
     pub step: Option<usize>,
     pub theme: Option<String>,
-    pub stage: bool,
+    pub mode: Option<app::Mode>,
+    pub compare: Option<(String, String)>,
+    pub memory: bool,
+    pub capture: Option<PathBuf>,
 }
 
 impl Args {
-    /// tutor_algorithm [archivo.py] [--ejecutar] [--paso N] [--tema NOMBRE] [--escena]
+    /// tutor_algorithm [archivo] [--ejecutar] [--paso N] [--tema NOMBRE]
+    ///     [--vista construir|ver|medir|comparar] [--comparar A B] [--memoria] [--captura imagen.png]
     fn read() -> Args {
         let mut a = Args::default();
         let mut it = std::env::args().skip(1);
@@ -37,7 +42,16 @@ impl Args {
             match x.as_str() {
                 "--ejecutar" => a.run = true,
                 "--paso" => a.step = it.next().and_then(|n| n.parse().ok()).map(|n: usize| n.saturating_sub(1)),
-                "--escena" => a.stage = true,
+                "--vista" => {
+                    let name = it.next().unwrap_or_default().to_lowercase();
+                    a.mode = app::Mode::ALL.into_iter().find(|m| m.name().to_lowercase() == name);
+                }
+                "--comparar" => {
+                    a.compare = it.next().zip(it.next());
+                    a.mode = Some(app::Mode::Compare);
+                }
+                "--memoria" => a.memory = true,
+                "--captura" => a.capture = it.next().map(PathBuf::from),
                 "--tema" => a.theme = it.next(),
                 _ => a.file = Some(x.into()),
             }

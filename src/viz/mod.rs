@@ -1,6 +1,6 @@
 //! Dibujos de datos. Cada uno es un `Visualizer` independiente.
 //!
-//! Para agregar uno nuevo (conjuntos disjuntos, árboles B…):
+//! Para agregar uno nuevo (árboles B, tries…):
 //!   1. crea un archivo aquí e implementa `Visualizer`;
 //!   2. súmalo a `registry()`.
 //! La app lo elegirá sola cuando su `score` sea el mayor.
@@ -35,7 +35,7 @@ pub struct VarView<'a> {
     pub scale: f32,
     /// Avance de la animación del paso, de 0 a 1. En 1 todo está en su lugar final.
     pub t: f32,
-    /// Vista «Escena»: hay espacio para dibujar en grande.
+    /// Vista «Ver»: hay espacio para dibujar en grande.
     pub stage: bool,
 }
 
@@ -112,6 +112,7 @@ pub fn registry() -> Vec<Box<dyn Visualizer>> {
         Box::new(matrix::Matrix),
         Box::new(graph::Graph),
         Box::new(tree::Nodes),
+        Box::new(tree::Sets),
         Box::new(tree::Heap),
         Box::new(buckets::Buckets),
         Box::new(table::Table),

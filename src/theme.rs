@@ -81,6 +81,10 @@ theme! {
     lee            = 0x5ec5f6, 0x1c7fb5;
     barra          = 0x42697f, 0x9cbccb;
     visitado       = 0x3aa67a, 0x63bd93;
+    // Curvas: tres tonos que también se distinguen con daltonismo.
+    curva_1        = 0xd6872a, 0xb96200;
+    curva_2        = 0x2f9bd6, 0x1c7fb5;
+    curva_3        = 0xcf5a96, 0xb03a75;
     // Código.
     cod_clave      = 0xc3a6f7, 0x7038b3;
     cod_texto      = 0xa3d190, 0x34731f;

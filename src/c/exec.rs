@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 /// Las funciones también tienen dirección, para los punteros a función.
 pub const FUNCS: u64 = 1 << 20;
+/// Más llamadas anidadas que estas casi siempre son un caso base olvidado.
 const DEPTH: usize = 900;
 
 pub enum Stop {
@@ -96,6 +97,7 @@ pub struct Machine<'a> {
     pub eof: bool,
     pub random: u64,
     pub token: u64,
+    pub max_depth: usize,
 }
 
 /// `None` si se divide entre cero.
@@ -157,6 +159,7 @@ impl<'a> Machine<'a> {
             eof: false,
             random: 1,
             token: 0,
+            max_depth: DEPTH,
         }
     }
 
@@ -268,7 +271,7 @@ impl<'a> Machine<'a> {
         let Some(body) = &f.body else {
             return Ok(fail("Nombre desconocido", format!("«{}» está declarada, pero nunca se escribió su código", f.name), line)?);
         };
-        if self.frames.len() >= DEPTH {
+        if self.frames.len() >= self.max_depth {
             let m = format!("{}() se llama a sí misma sin parar. Revisa el caso base", f.name);
             fail("Desbordamiento de pila", m, line)?;
         }

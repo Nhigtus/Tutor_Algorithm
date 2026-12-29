@@ -1,17 +1,11 @@
-# Cada cambio en main se compila y se prueba.
-# Con «Run workflow» y la casilla «Publicar», además queda como versión descargable
-# con el número de Cargo.toml, y las apps instaladas la ofrecen como actualización.
+# Cada cambio en main se compila, se prueba y se abre de verdad en Windows y en Linux.
+# Para que los demás reciban la versión, usa el botón de «Publicar versión» (publicar.yml).
 name: Compilar
 on:
   push:
     branches: [main]
   pull_request:
-  workflow_dispatch:
-    inputs:
-      publicar:
-        description: Publicar esta versión para todos
-        type: boolean
-        default: false
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -39,22 +33,57 @@ jobs:
           path: salida/${{ matrix.nombre }}
           if-no-files-found: error
 
-  publicar:
-    if: github.event_name == 'workflow_dispatch' && inputs.publicar && github.ref == 'refs/heads/main'
+  # Abre la ventana, usa cada vista y guarda una foto. Quedan al pie de la ejecución, en «Artifacts».
+  ventana:
     needs: compilar
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, nombre: tutor_algorithm-windows-x86_64.exe }
+          - { os: ubuntu-22.04, nombre: tutor_algorithm-linux-x86_64 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          path: salida
-          merge-multiple: true
-      - name: Publicar
+          name: ${{ matrix.nombre }}
+          path: app
+      # Estas máquinas no tienen tarjeta gráfica: Mesa dibuja con el procesador. No va en lo que se publica.
+      - name: Gráficos por software
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          V=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
-          awk -v v="## $V" '$0==v{on=1;next} /^## /{on=0} on' CAMBIOS.md > notas.md
-          gh release create "v$V" salida/* --target "$GITHUB_SHA" --title "Tutor_Algorithm $V" --notes-file notas.md
+          if [ "$RUNNER_OS" = Windows ]; then
+            gh release download -R pal1000/mesa-dist-win -p 'mesa3d-*-release-msvc.7z' -O mesa.7z
+            7z e -y mesa.7z -oapp x64/opengl32.dll x64/libgallium_wgl.dll > /dev/null
+            ls app
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 > /dev/null
+          fi
+      - name: Abrir cada vista
+        run: |
+          mkdir fotos; chmod +x app/*
+          foto() {
+            nombre=$1; shift
+            if [ "$RUNNER_OS" = Windows ]; then
+              GALLIUM_DRIVER=llvmpipe timeout 120 "app/${{ matrix.nombre }}" "$@" --captura "fotos/$nombre.png" > registro.txt 2>&1 || true
+            else
+              timeout 120 xvfb-run -a -s "-screen 0 1366x768x24" "app/${{ matrix.nombre }}" "$@" --captura "fotos/$nombre.png" > registro.txt 2>&1 || true
+            fi
+            echo "== $nombre"; cat registro.txt; test -s "fotos/$nombre.png"
+          }
+          foto inicio
+          foto construir ejemplos/quicksort.py --vista construir --paso 40
+          foto ver ejemplos/dijkstra.py --vista ver --paso 60
+          foto memoria ejemplos/lista_enlazada.c --vista ver --paso 40 --memoria
+          foto medir ejemplos/quicksort.py --vista medir --ejecutar
+          foto comparar --comparar Inserción Quicksort
+          ls -l fotos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fotos-${{ runner.os }}
+          path: fotos

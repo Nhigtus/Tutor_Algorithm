@@ -1,5 +1,16 @@
 # Cambios
 
+## 0.5.0
+
+- **Medir:** ejecuta tu función con cada vez más datos, dibuja cómo crece el trabajo y dice a qué complejidad se parece. Con listas compara datos al azar, en orden y al revés.
+- **Comparar:** dos algoritmos corren lado a lado con los mismos datos, y luego se ven sus curvas. También con tu código, y entre Python y C.
+- **Memoria en C:** la pila, el montón y a dónde apunta cada puntero. Se nota lo liberado y lo perdido.
+- **Árboles AVL** con el equilibrio de cada nodo, y **conjuntos disjuntos** dibujados como árboles.
+- Los grafos guardados como lista de aristas también se dibujan, con las aristas elegidas.
+- Interfaz más clara: Construir, Ver, Medir y Comparar. Lo que no hace falta queda guardado.
+- 13 ejemplos nuevos, entre Python y C: inserción, búsqueda lineal y binaria, Fibonacci sin memoria, Kruskal, AVL y arreglo dinámico.
+- El botón de actualizar avisa cuando todavía no hay versiones publicadas.
+
 ## 0.4.0
 
 - **Lenguaje C**, sin instalar compilador: punteros, structs, malloc y free, scanf y lo habitual de la biblioteca estándar.

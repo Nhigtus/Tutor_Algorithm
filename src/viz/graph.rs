@@ -11,7 +11,49 @@ struct Edge {
     weight: Option<String>,
 }
 
+/// Una arista de una lista como (0, 1, 4) o `struct { int a, b, peso; }`.
+pub fn fields(v: &Value) -> Option<Vec<i64>> {
+    match v {
+        Value::Seq { t, i, .. } if t == "tuple" => i.iter().map(Value::int).collect(),
+        Value::Obj { f, .. } => f.iter().map(|(_, x)| x.int()).collect(),
+        _ => None,
+    }
+}
+
+/// Lista de aristas: [(0, 1, 4), (0, 2, 3)…]. El grafo no tiene dirección.
+fn edge_list(i: &[Value]) -> Option<(Vec<Value>, Vec<Edge>)> {
+    let all: Vec<Vec<i64>> = i.iter().map(fields).collect::<Option<_>>()?;
+    let k = all.first()?.len();
+    if !(2..=3).contains(&k) || all.iter().any(|e| e.len() != k) {
+        return None;
+    }
+    // El peso es lo único que puede no ser un nodo: va al final, o al principio.
+    let spans = |a: usize, b: usize| {
+        let mut ids: Vec<i64> = all.iter().flat_map(|e| [e[a], e[b]]).collect();
+        ids.sort();
+        ids.dedup();
+        (0..=1).contains(&ids[0]) && ids.windows(2).all(|w| w[1] == w[0] + 1)
+    };
+    let (a, b, w) = if spans(0, 1) {
+        (0, 1, (k == 3).then_some(2))
+    } else if k == 3 && spans(1, 2) {
+        (1, 2, Some(0))
+    } else {
+        return None;
+    };
+    let first = all.iter().map(|e| e[a].min(e[b])).min()?;
+    let last = all.iter().map(|e| e[a].max(e[b])).max()?;
+    if !(2..=40).contains(&(last - first + 1)) {
+        return None;
+    }
+    let edge = |x: i64, y: i64, e: &[i64]| Edge { from: (x - first) as usize, to: (y - first) as usize, weight: w.map(|w| e[w].to_string()) };
+    let edges = all.iter().flat_map(|e| [edge(e[a], e[b], e), edge(e[b], e[a], e)]).collect();
+    Some(((first..=last).map(|k| node(k as usize)).collect(), edges))
+}
+
 const NAMES: &[&str] = &["graf", "graph", "ady", "adj", "red"];
+
+const LISTS: &[&str] = &["arist", "edge", "arcos"];
 
 fn named(name: &str, words: &[&str]) -> bool {
     let l = name.to_lowercase();
@@ -33,6 +75,9 @@ fn truthy(v: &Value) -> bool {
 /// Si el nombre lo sugiere, también matrices y listas de adyacencia.
 fn read(name: &str, v: &Value) -> Option<(Vec<Value>, Vec<Edge>)> {
     if let Value::Seq { i, .. } = v {
+        if named(name, LISTS) {
+            return edge_list(i);
+        }
         return if named(name, NAMES) && (2..=40).contains(&i.len()) { rows(i) } else { None };
     }
     let Value::Map { i, .. } = v else { return None };
@@ -266,8 +311,9 @@ impl Visualizer for Graph {
             };
             key(now.names.iter().any(|n| !n.is_empty()), false, t.acento.into(), "en uso");
             key(now.waiting.contains(&true), false, mix(t.casilla, t.lee, 0.45), "en espera");
-            key(now.visited.contains(&true), false, t.visitado.into(), "visitado");
-            key(now.path.contains(&true), true, t.visitado.into(), "mejor camino hasta ahora");
+            let list = named(v.name, LISTS);
+            key(now.visited.contains(&true), false, t.visitado.into(), if list { "ya unido" } else { "visitado" });
+            key(now.path.contains(&true), true, t.visitado.into(), if list { "arista elegida" } else { "mejor camino hasta ahora" });
             if let [(name, _)] = &now.notes[..] {
                 key(true, false, t.lee.into(), &format!("{name}, bajo cada nodo"));
             }
@@ -316,6 +362,7 @@ impl Status {
             }
             _ => false,
         };
+        let list = named(v.name, LISTS);
         let any = |words: &[&str], k: usize| vars.iter().any(|(m, val)| named(m, words) && holds(val, k));
         let is_index = |name: &str, dim: usize| {
             v.accesses.iter().any(|a| matches!(a.dims.get(dim), Some(Index::Var(m)) if m == name))
@@ -334,6 +381,9 @@ impl Status {
                     .collect()
             })
             .collect();
+        if list {
+            return Status::of_list(v, step, nodes, edges);
+        }
         let hot = edges
             .iter()
             .map(|e| {
@@ -391,6 +441,57 @@ impl Status {
             path,
             notes: notes.iter().map(|(m, d)| (m.to_string(), (0..n).map(|k| of(d, k).and_then(short)).collect())).collect(),
         }
+    }
+}
+
+impl Status {
+    /// En una lista de aristas, la que se mira es la que indica el ciclo, y las
+    /// elegidas son las que el programa va guardando en otra lista.
+    fn of_list(v: &VarView, step: usize, nodes: &[Value], edges: &[Edge]) -> Status {
+        let n = nodes.len();
+        let mut st = Status {
+            visited: vec![false; n],
+            waiting: vec![false; n],
+            names: vec![vec![]; n],
+            hot: vec![false; edges.len()],
+            path: vec![false; edges.len()],
+            notes: vec![],
+        };
+        let Some(items) = v.value.items() else { return st };
+        let mine: Vec<Option<Vec<i64>>> = items.iter().map(fields).collect();
+        let k = mine[0].as_ref().map_or(0, Vec::len);
+        let at = |f: &[i64]| mine.iter().position(|m| m.as_deref() == Some(f));
+        let vars = v.scope(step);
+        // `for a, b, peso in aristas` deja la arista en tres variables seguidas.
+        let ints: Vec<Option<i64>> = vars.iter().map(|(_, x)| x.int()).collect();
+        let loose = ints.windows(k).find_map(|w| at(&w.iter().copied().collect::<Option<Vec<_>>>()?));
+        let one = vars.iter().filter(|(m, _)| *m != v.name).find_map(|(_, x)| at(&fields(x)?));
+        // `aristas[i].a` la señala con un índice.
+        let env = |m: &str| vars.iter().find(|(q, _)| *q == m).map(|(_, x)| *x);
+        let index = v.accesses.iter().find_map(|a| crate::doc::hints::position(&a.dims.first()?.eval(&env)?, items.len()));
+        if let Some(e) = one.or(loose).or(index) {
+            st.hot[2 * e] = true;
+            st.hot[2 * e + 1] = true;
+            for k in [edges[2 * e].from, edges[2 * e].to] {
+                st.names[k] = vec![String::new()];
+            }
+        }
+        for (m, x) in &vars {
+            let Some(chosen) = x.items().filter(|_| *m != v.name) else { continue };
+            for e in chosen.iter().filter_map(fields).filter_map(|f| at(&f)) {
+                // Si es otra copia de la lista completa, no dice nada.
+                if chosen.len() < items.len() {
+                    st.path[2 * e] = true;
+                    st.path[2 * e + 1] = true;
+                }
+            }
+        }
+        for (e, on) in edges.iter().zip(&st.path) {
+            if *on {
+                st.visited[e.from] = true;
+            }
+        }
+        st
     }
 }
 

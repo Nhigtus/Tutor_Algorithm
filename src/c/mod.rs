@@ -65,6 +65,53 @@ pub fn run(src: &str, max_steps: usize, io: &mut dyn Io) -> End {
     end
 }
 
+/// Un parámetro, para saber qué datos se le pueden fabricar.
+pub struct Param {
+    /// Tipo de cada elemento, si recibe un arreglo.
+    pub elem: Option<String>,
+    /// Es una tabla: `int m[N][N]`.
+    pub rows: bool,
+    pub text: String,
+}
+
+pub struct Signature {
+    pub name: String,
+    pub params: Vec<Param>,
+}
+
+/// Las funciones que escribió el usuario.
+pub fn functions(src: &str) -> Result<Vec<Signature>, String> {
+    use types::Type;
+    let p = parse::parse(src).map_err(|f| format!("Línea {}: {}", f.line, f.msg))?;
+    let param = |t: &types::Ty| {
+        let (elem, rows) = match &**t {
+            Type::Ptr(e) => match &**e {
+                Type::Array(x, _) | Type::Vla(x, _) => (Some(p.show(x)), true),
+                Type::Void | Type::Func(_) => (None, false),
+                e => (Some(p.show(e)), false),
+            },
+            _ => (None, false),
+        };
+        Param { elem, rows, text: p.show(t) }
+    };
+    let mine = p.funcs.iter().filter(|f| !f.lib);
+    Ok(mine.map(|f| Signature { name: f.name.to_string(), params: f.ty.params.iter().map(|(t, _)| param(t)).collect() }).collect())
+}
+
+/// Cuántas líneas ejecutan las funciones del programa, sin contar `main`.
+/// `None` si pasa de `max`. Es mucho más rápido que anotar cada paso.
+pub fn count(src: &str, max: usize, io: &mut dyn Io) -> Result<Option<usize>, String> {
+    let program = parse::parse(src).map_err(|f| format!("{}: {}", f.class, f.msg))?;
+    let mut m = Machine::new(&program, Recorder::counter(max), io);
+    m.max_depth = 6000;
+    m.mem.forget = true;
+    match m.run() {
+        Ok(_) | Err(Stop::Exit(_)) => Ok(Some(m.rec.counted())),
+        Err(Stop::Limit | Stop::Killed) => Ok(None),
+        Err(Stop::Err(f)) => Err(format!("{}: {}", f.class, f.msg)),
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -80,6 +127,8 @@ pub mod tests {
             self.batch.values.extend(b.values);
             self.batch.frames.extend(b.frames);
             self.batch.steps.extend(b.steps);
+            self.batch.blocks.extend(b.blocks);
+            self.batch.maps.extend(b.maps);
             self.batch.output.push_str(&b.output);
             true
         }
@@ -103,6 +152,34 @@ pub mod tests {
                 .join()
                 .unwrap()
         })
+    }
+
+    #[test]
+    fn mapa_de_memoria() {
+        use crate::runner::trace::{Block, Zone};
+        let src = "#include <stdlib.h>\ntypedef struct N { int v; struct N *sig; } N;\nint g = 7;\nvoid f(int *p) {\n    *p = 1;\n}\nint main(void) {\n    N *a = malloc(sizeof(N));\n    a->v = 5;\n    a->sig = malloc(sizeof(N));\n    int x[3] = {1, 2, 3};\n    int *m = &x[1];\n    f(m);\n    char *s = \"hola\";\n    free(a->sig);\n    a = NULL;\n    return 0;\n}\n";
+        let (io, _) = play(src, "");
+        let at = |line: usize| -> Vec<&Block> {
+            let s = io.batch.steps.iter().find(|s| s.line == line).unwrap();
+            io.batch.maps[s.memory.unwrap()].iter().map(|b| &io.batch.blocks[*b]).collect()
+        };
+        let named = |line: usize, n: &str| at(line).into_iter().find(|b| b.name == n).unwrap().clone();
+        assert_eq!((named(5, "g").zone, named(5, "g").cells[0].text.as_str()), (Zone::Global, "7"));
+        // Dentro de f, «p» señala la casilla 1 de «x», que es de main.
+        let x = named(5, "x");
+        assert_eq!((x.zone, named(5, "p").zone, named(5, "p").cells[0].to), (Zone::Stack(1), Zone::Stack(2), Some((x.base, 1))));
+        // El segundo nodo se conoce por el puntero del primero, aunque malloc no dice de qué es.
+        let heap: Vec<_> = at(11).into_iter().filter(|b| b.zone == Zone::Heap(8) || b.zone == Zone::Heap(10)).cloned().collect();
+        assert_eq!(heap.len(), 2);
+        assert!(heap.iter().all(|b| b.ty == "N" && b.bytes == 16 && b.cells.len() == 2));
+        assert_eq!(heap.iter().filter(|b| b.cells[0].empty).count(), 1);
+        assert_eq!(named(15, "s").cells[0].text, "\"hola\"");
+        assert!(at(16).iter().any(|b| b.zone == Zone::Freed), "se nota lo liberado que todavía se señala");
+        // Al final nadie señala el primer nodo: sigue ahí, perdido.
+        let last = at(17);
+        let lost: Vec<_> = last.iter().filter(|b| matches!(b.zone, Zone::Heap(_))).collect();
+        assert_eq!(lost.len(), 1);
+        assert!(!last.iter().flat_map(|b| &b.cells).any(|c| c.to.is_some_and(|t| t.0 == lost[0].base)));
     }
 
     #[test]

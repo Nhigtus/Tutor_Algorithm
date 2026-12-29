@@ -18,6 +18,8 @@ pub enum Pick {
 
 fn glyph(e: &Example) -> &'static str {
     match (e.group, e.name) {
+        (_, "Inserción") => i::SORT_ASCENDING,
+        ("Ordenar y buscar", _) => i::MAGNIFYING_GLASS,
         ("Grafos", _) => i::GRAPH,
         ("Programación dinámica", _) => i::GRID_NINE,
         ("Backtracking", _) => i::CROWN_SIMPLE,

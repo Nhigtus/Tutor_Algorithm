@@ -12,7 +12,8 @@ use std::time::Duration;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELEASES: &str = "https://github.com/Nhigtus/Tutor_Algorithm/releases";
 const LATEST: &str = "https://api.github.com/repos/Nhigtus/Tutor_Algorithm/releases/latest";
-const MAX_SIZE: u64 = 200_000_000;
+// En pruebas el programa lleva información de más y pesa mucho.
+const MAX_SIZE: u64 = if cfg!(test) { 2_000_000_000 } else { 200_000_000 };
 
 /// Nombre del archivo publicado para este sistema. Debe coincidir con `compilar.yml`.
 const ASSET: Option<&str> = if cfg!(all(windows, target_arch = "x86_64")) {
@@ -36,6 +37,8 @@ pub enum State {
     Idle,
     Checking,
     UpToDate,
+    /// En GitHub no hay ninguna versión publicada.
+    Unpublished,
     Available(Release),
     /// Porcentaje descargado.
     Downloading(u8),
@@ -96,18 +99,18 @@ fn agent() -> ureq::Agent {
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(30))
         .user_agent(&format!("Tutor_Algorithm/{VERSION}"))
-        .try_proxy_from_env(true)
+        .try_proxy_from_env(!cfg!(test)) // las pruebas usan un servidor de este mismo computador
         .build()
 }
 
-fn check() -> Result<Option<Release>, String> {
+fn check(url: &str) -> Result<State, String> {
     let asset = ASSET.ok_or("No se publican versiones para este sistema.")?;
-    match agent().get(LATEST).set("Accept", "application/vnd.github+json").call() {
+    match agent().get(url).set("Accept", "application/vnd.github+json").call() {
         Ok(r) => {
             let r = r.into_json().map_err(|_| "GitHub respondió algo inesperado.")?;
-            newer(r, VERSION, asset)
+            Ok(newer(r, VERSION, asset)?.map_or(State::UpToDate, State::Available))
         }
-        Err(ureq::Error::Status(404, _)) => Ok(None), // todavía no hay publicaciones
+        Err(ureq::Error::Status(404, _)) => Ok(State::Unpublished),
         Err(ureq::Error::Status(403 | 429, _)) => Err("GitHub limitó las consultas. Prueba más tarde.".into()),
         Err(e) => Err(format!("No pude consultar GitHub: {e}")),
     }
@@ -167,11 +170,10 @@ impl Updater {
         self.set(State::Checking);
         let me = self.clone();
         std::thread::spawn(move || {
-            me.set(match check() {
-                Ok(Some(r)) => State::Available(r),
-                Ok(None) if quiet => State::Idle,
-                Ok(None) => State::UpToDate,
-                Err(_) if quiet => State::Idle,
+            me.set(match check(LATEST) {
+                Ok(s @ State::Available(_)) => s,
+                _ if quiet => State::Idle,
+                Ok(s) => s,
                 Err(e) => State::Failed(e),
             });
             wake();
@@ -206,6 +208,88 @@ mod tests {
             "assets": [{"name": "app", "browser_download_url": "https://x", "digest": digest}]
         }))
         .unwrap()
+    }
+
+    /// Un GitHub de mentira: responde la publicación y entrega el archivo.
+    fn server(tag: &'static str, file: Vec<u8>, digest: String) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let link = format!("{base}/archivo");
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let mut c = c.unwrap();
+                let mut first = String::new();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                r.read_line(&mut first).unwrap();
+                let mut line = String::new();
+                while r.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                let api = serde_json::json!({ "tag_name": tag, "assets": [{ "name": ASSET, "browser_download_url": link, "digest": digest }] });
+                let (code, body) = if first.contains("/archivo") {
+                    ("200 OK", file.clone())
+                } else if first.contains("/nada") {
+                    ("404 Not Found", b"{}".to_vec())
+                } else {
+                    ("200 OK", api.to_string().into_bytes())
+                };
+                let _ = write!(c, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = c.write_all(&body);
+            }
+        });
+        base
+    }
+
+    /// Lo ejecuta la prueba de abajo en una copia del programa: esa copia se reemplaza a sí misma.
+    #[test]
+    #[ignore]
+    fn actualizarse() {
+        let Ok(url) = std::env::var("PRUEBA_ACTUALIZAR") else { return };
+        let Ok(State::Available(r)) = check(&url) else { panic!("no encontró la versión nueva") };
+        match install(&r, |_| {}) {
+            Ok(()) => println!("instalada {}", r.version),
+            Err(e) => println!("rechazada: {e}"),
+        }
+    }
+
+    /// De principio a fin y en cada sistema: consulta, descarga, verifica, reemplaza y vuelve a abrir.
+    #[test]
+    fn se_actualiza_de_verdad() {
+        let me = std::env::current_exe().unwrap();
+        let dir = std::env::temp_dir().join(format!("tutor-prueba-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // La «versión nueva» es este mismo programa con unos bytes de más: así se puede abrir después.
+        let mut new = std::fs::read(&me).unwrap();
+        new.extend_from_slice(b"version nueva");
+        let app = dir.join(if cfg!(windows) { "app con espacios.exe" } else { "app con espacios" });
+        let run = |url: &str| {
+            let out = std::process::Command::new(&app)
+                .args(["--exact", "update::tests::actualizarse", "--ignored", "--nocapture"])
+                .env("PRUEBA_ACTUALIZAR", url)
+                .output()
+                .unwrap();
+            // La salida de errores también cuenta: ahí está el motivo si algo falla.
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+        };
+        std::fs::copy(&me, &app).unwrap();
+        let old = std::fs::read(&app).unwrap();
+
+        let bad = server("v99.0.0", new.clone(), format!("sha256:{}", "0".repeat(64)));
+        let said = run(&bad);
+        assert!(said.contains("rechazada: El archivo descargado no coincide"), "{said}");
+        assert!(std::fs::read(&app).unwrap() == old, "un archivo alterado no se instala");
+
+        let good = server("v99.0.0", new.clone(), format!("sha256:{}", hex(&Sha256::digest(&new))));
+        let said = run(&good);
+        assert!(said.contains("instalada 99.0.0"), "{said}");
+        assert!(std::fs::read(&app).unwrap() == new, "el programa quedó reemplazado");
+        assert!(run(&good).contains("instalada"), "la versión nueva abre");
+
+        assert_eq!(check(&format!("{good}/nada")), Ok(State::Unpublished));
+        let same = server(concat!("v", env!("CARGO_PKG_VERSION")), vec![], "sha256:0".into());
+        assert_eq!(check(&same), Ok(State::UpToDate));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

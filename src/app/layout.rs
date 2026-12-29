@@ -1,13 +1,13 @@
 //! El aspecto de la ventana: mosaicos separados sobre un fondo.
 
-use super::{App, Replace, NAME};
+use super::{App, Mode, Replace, NAME};
 use crate::lang::Lang;
 use crate::narrate::narrate;
 use crate::runner::{errors, Run, Status};
 use crate::theme::{self, strong};
 use crate::update::{self, State as Update};
 use crate::views::kit::{self, soft, GAP};
-use crate::views::{blocks::BlocksView, data::DataView, editor::EditorView, library, player};
+use crate::views::{blocks::BlocksView, data::DataView, editor::EditorView, library, memory::MemoryView, player};
 use eframe::egui::{self, vec2, Align, CentralPanel, Color32, Frame, Key, Label, Layout, Margin, RichText, SidePanel, TopBottomPanel, Ui};
 use egui_phosphor::{fill, regular as i};
 
@@ -29,9 +29,11 @@ impl eframe::App for App {
         eframe::set_value(storage, "sesion", &self.s);
     }
 
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.shortcuts(ctx);
         self.advance(ctx);
+        self.poll_lab();
+        self.capturing(ctx, frame);
         let has_steps = self.steps() > 0;
         if has_steps && self.counts.0 != self.step {
             let r = self.run.as_ref().unwrap();
@@ -77,27 +79,46 @@ impl App {
             return;
         }
         let gap = |m: Margin| tile.outer_margin(m);
-        let asks = self.run.as_ref().is_some_and(|r| r.status == Status::WaitingInput);
-        if self.s.console || asks {
-            let f = gap(Margin { top: GAP, ..Margin::ZERO });
-            TopBottomPanel::bottom("salida").resizable(true).default_height(104.0).height_range(76.0..=420.0).frame(f).show_separator_line(false).show_inside(ui, |ui| {
-                self.console(ui);
-            });
-        }
-        let f = gap(Margin { top: GAP, ..Margin::ZERO }).inner_margin(Margin { left: 10, right: 12, top: 5, bottom: 5 });
-        TopBottomPanel::bottom("reproductor").frame(f).show_separator_line(false).show_inside(ui, |ui| self.player(ui, wide));
-
         let width = ui.available_width();
-        if self.s.stage {
-            SidePanel::left("codigo_escena")
+        let mode = self.s.mode;
+        if mode == Mode::Compare {
+            CentralPanel::default().frame(tile).show_inside(ui, |ui| self.compare_view(ui));
+            return;
+        }
+        let code = |frame: Frame| {
+            SidePanel::left("codigo_al_lado")
                 .default_width(width * 0.31)
                 .width_range(180.0..=width * 0.6)
-                .frame(gap(Margin { right: GAP, ..Margin::ZERO }))
+                .frame(frame)
                 .show_separator_line(false)
-                .show_inside(ui, |ui| self.code_panel(ui, look));
+        };
+        if mode == Mode::Measure {
+            let look = Look { active: None, failed: None, ..look };
+            code(gap(Margin { right: GAP, ..Margin::ZERO })).show_inside(ui, |ui| self.code_panel(ui, look));
+            CentralPanel::default().frame(tile).show_inside(ui, |ui| self.measure_view(ui));
+            return;
+        }
+        let f = gap(Margin { top: GAP, ..Margin::ZERO });
+        let slim = f.inner_margin(Margin { left: 10, right: 12, top: 5, bottom: 5 });
+        let asks = self.run.as_ref().is_some_and(|r| r.status == Status::WaitingInput);
+        let console = |id: &'static str, height: f32| TopBottomPanel::bottom(id).resizable(true).default_height(height).height_range(76.0..=420.0).frame(f).show_separator_line(false);
+        let show_console = (self.s.console && self.run.is_some()) || asks;
+        if mode == Mode::Watch {
+            TopBottomPanel::bottom("reproductor").frame(slim).show_separator_line(false).show_inside(ui, |ui| self.player(ui, wide));
+            // La salida va bajo el código: el dibujo se queda con todo el alto.
+            code(Frame::new().outer_margin(Margin { right: GAP, ..Margin::ZERO })).show_inside(ui, |ui| {
+                if show_console {
+                    console("salida_ver", 120.0).show_inside(ui, |ui| self.console(ui));
+                }
+                CentralPanel::default().frame(tile).show_inside(ui, |ui| self.code_panel(ui, look));
+            });
             CentralPanel::default().frame(tile).show_inside(ui, |ui| self.data_panel(ui, look));
             return;
         }
+        if show_console {
+            console("salida", 104.0).show_inside(ui, |ui| self.console(ui));
+        }
+        TopBottomPanel::bottom("reproductor").frame(slim).show_separator_line(false).show_inside(ui, |ui| self.player(ui, wide));
         if wide && self.s.blocks {
             SidePanel::left("bloques")
                 .default_width(width * 0.32)
@@ -115,7 +136,7 @@ impl App {
         CentralPanel::default().frame(tile).show_inside(ui, |ui| self.code_panel(ui, look));
     }
 
-    fn file_name(&self) -> String {
+    pub(super) fn file_name(&self) -> String {
         if let Some(f) = self.s.file.as_ref().and_then(|f| f.file_name()) {
             return f.to_string_lossy().into();
         }
@@ -135,7 +156,7 @@ impl App {
                 ui.add_space(8.0);
             }
             ui.visuals_mut().widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
-            let mut b = egui::Button::new(RichText::new(format!("{}  Biblioteca", i::BOOKS)).color(self.theme.texto));
+            let mut b = egui::Button::new(RichText::new(format!("{}  Algoritmos", i::BOOKS)).color(self.theme.texto));
             if self.library {
                 b = b.fill(self.theme.elevado);
             }
@@ -159,13 +180,16 @@ impl App {
                     self.choose_theme(ui.ctx());
                 }
                 ui.add_space(4.0);
-                if let Some(n) = kit::segmented(ui, &self.theme, "vista", self.s.stage as usize, &["Taller", "Escena"]) {
-                    self.s.stage = n == 1;
-                    self.library = false;
+                if wide {
+                    let at = self.s.lang as usize;
+                    if let Some(n) = kit::segmented(ui, &self.theme, "lenguaje", at, &Lang::ALL.map(Lang::name)) {
+                        self.switch_lang(Lang::ALL[n]);
+                    }
+                    ui.add_space(4.0);
                 }
-                let at = self.s.lang as usize;
-                if let Some(n) = kit::segmented(ui, &self.theme, "lenguaje", at, &Lang::ALL.map(Lang::name)) {
-                    self.switch_lang(Lang::ALL[n]);
+                let at = if self.library { usize::MAX } else { self.s.mode as usize };
+                if let Some(n) = kit::segmented(ui, &self.theme, "vista", at, &Mode::ALL.map(Mode::name)) {
+                    self.go_mode(Mode::ALL[n]);
                 }
             });
         });
@@ -214,7 +238,7 @@ impl App {
             ui.add(egui::Slider::new(&mut self.s.scale, 0.7..=1.8).step_by(0.1).show_value(false));
             ui.label(soft(&self.theme, format!("{:.0} %", self.s.scale * 100.0)));
         });
-        ui.horizontal(|ui| {
+        egui::CollapsingHeader::new("Colores propios").show(ui, |ui| {
             if ui.button("Crear mi tema").on_hover_text("Crea un archivo con todos los colores para que los cambies").clicked() {
                 ui.close_menu();
                 self.notice = Some(match theme::create_user_theme(&self.theme) {
@@ -241,21 +265,20 @@ impl App {
         ui.checkbox(&mut self.s.auto_check, "Buscarlas al abrir");
         ui.hyperlink_to("Ver todas las versiones", update::RELEASES);
         ui.separator();
-        ui.label(RichText::new("Teclado").family(strong()));
-        egui::Grid::new("teclas").spacing([18.0, 4.0]).show(ui, |ui| {
+        egui::CollapsingHeader::new("Atajos de teclado").show(ui, |ui| egui::Grid::new("teclas").spacing([18.0, 4.0]).show(ui, |ui| {
             for (k, d) in [
                 ("F5", "Ejecutar"),
-                ("F6", "Cambiar entre Taller y Escena"),
+                ("F6", "Cambiar entre Construir y Ver"),
                 ("F9 / F10", "Paso anterior / siguiente"),
                 ("F11", "Siguiente sin entrar en funciones"),
-                ("Ctrl+L", "Biblioteca"),
+                ("Ctrl+L", "Algoritmos"),
                 ("Ctrl+Z / Ctrl+Y", "Deshacer / rehacer"),
             ] {
                 ui.label(RichText::new(k).monospace().size(12.5));
                 ui.label(soft(&self.theme, d));
                 ui.end_row();
             }
-        });
+        }));
     }
 
     /// Avisos: versión nueva y mensajes de la app. No ocupan espacio si no hay nada.
@@ -300,6 +323,10 @@ impl App {
             }
             Update::UpToDate => {
                 ui.label(format!("Ya tienes la versión más reciente ({}).", update::VERSION));
+                hide(ui);
+            }
+            Update::Unpublished => {
+                ui.label(format!("Tienes la versión {}. En GitHub todavía no hay ninguna publicada para descargar.", update::VERSION));
                 hide(ui);
             }
             Update::Available(r) => {
@@ -356,6 +383,15 @@ impl App {
             ui.set_height(52.0);
             ui.spacing_mut().item_spacing.x = 3.0;
             let t = self.theme.clone();
+            // Antes de ejecutar solo hay una cosa que hacer.
+            if total == 0 && !running {
+                if kit::main_button(ui, &t, fill::PLAY, "Ejecutar", "Ejecutar y ver cada paso (F5)").clicked() {
+                    self.start(ui.ctx());
+                }
+                ui.add_space(8.0);
+                ui.label(soft(&t, "Verás cada paso de tu algoritmo dibujado."));
+                return;
+            }
             ui.add_enabled_ui(total > 0 && !running, |ui| {
                 if wide && kit::icon(ui, &t, i::SKIP_BACK, "Ir al inicio", false).clicked() {
                     self.go(0);
@@ -364,17 +400,14 @@ impl App {
                     self.go(self.step.saturating_sub(1));
                 }
             });
-            let (glyph, tip) = match (running, total > 0, self.playing) {
-                (true, ..) => (fill::STOP, "Detener"),
-                (_, false, _) => (fill::PLAY, "Ejecutar (F5)"),
-                (_, _, true) => (fill::PAUSE, "Pausa"),
+            let (glyph, tip) = match (running, self.playing) {
+                (true, _) => (fill::STOP, "Detener"),
+                (_, true) => (fill::PAUSE, "Pausa"),
                 _ => (fill::PLAY, "Animar"),
             };
             if kit::round_button(ui, &t, glyph, tip).clicked() {
                 if running {
                     self.stop();
-                } else if total == 0 {
-                    self.start(ui.ctx());
                 } else {
                     if self.step + 1 >= total {
                         self.step = 0;
@@ -386,7 +419,8 @@ impl App {
                 if kit::icon(ui, &t, i::CARET_RIGHT, "Paso siguiente (F10)", false).clicked() {
                     self.go(self.step + 1);
                 }
-                if kit::icon(ui, &t, i::ARROW_BEND_DOUBLE_UP_RIGHT, "Siguiente sin entrar en las funciones (F11)", false).clicked() {
+                let calls = self.profile.has_calls();
+                if calls && kit::icon(ui, &t, i::ARROW_BEND_DOUBLE_UP_RIGHT, "Siguiente sin entrar en las funciones (F11)", false).clicked() {
                     self.go(self.run.as_ref().unwrap().trace.step_over(self.step));
                 }
                 if wide && kit::icon(ui, &t, i::SKIP_FORWARD, "Ir al final", false).clicked() {
@@ -550,7 +584,7 @@ impl App {
                     self.undo(false);
                 }
             });
-            if !self.s.blocks && !self.s.stage && kit::icon(ui, &t, i::PUZZLE_PIECE, "Mostrar los bloques", false).clicked() {
+            if !self.s.blocks && self.s.mode == Mode::Build && kit::icon(ui, &t, i::PUZZLE_PIECE, "Mostrar los bloques", false).clicked() {
                 self.s.blocks = true;
             }
         });
@@ -574,7 +608,7 @@ impl App {
 
     fn data_panel(&mut self, ui: &mut Ui, look: Look) {
         let t = self.theme.clone();
-        let stage = self.s.stage;
+        let stage = self.s.mode == Mode::Watch;
         let Some(r) = self.run.as_ref().filter(|r| !r.trace.steps.is_empty() || r.trace.error.is_some()) else {
             self.empty(ui);
             return;
@@ -590,11 +624,22 @@ impl App {
             None => (narrate(&self.program, &r.trace, self.step), t.texto),
         };
         let area = vec2(ui.available_width(), size * 2.75);
-        ui.allocate_ui_with_layout(area, Layout::top_down(Align::Min), |ui| {
+        let is_c = self.s.lang == Lang::C;
+        let mut memory = self.s.memory && is_c;
+        ui.allocate_ui_with_layout(area, Layout::right_to_left(Align::Min), |ui| {
             ui.set_min_size(area);
-            ui.add_space(2.0);
-            ui.add(Label::new(RichText::new(text).family(strong()).size(size).color(color)).wrap());
+            if is_c {
+                if let Some(n) = kit::segmented(ui, &t, "memoria", memory as usize, &["Datos", "Memoria"]) {
+                    memory = n == 1;
+                }
+                ui.add_space(8.0);
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.add_space(2.0);
+                ui.add(Label::new(RichText::new(text).family(strong()).size(size).color(color)).wrap());
+            });
         });
+        self.s.memory = memory || (self.s.memory && !is_c);
         if r.trace.steps.is_empty() {
             return;
         }
@@ -610,6 +655,11 @@ impl App {
             stage,
             moved: look.moved,
         };
+        if memory {
+            let view = MemoryView { trace: &r.trace, step: self.step, theme: &self.theme, scale: view.scale, t: look.t };
+            egui::ScrollArea::vertical().id_salt("mapa").auto_shrink(false).show(ui, |ui| view.show(ui));
+            return;
+        }
         let choices = &mut self.choices;
         let go = egui::ScrollArea::vertical()
             .auto_shrink(false)
@@ -632,8 +682,8 @@ impl App {
         let ridge = vec2(size.x, (size.y * 0.34).min(190.0));
         ui.allocate_ui_with_layout(vec2(size.x, size.y - ridge.y - 8.0), Layout::top_down(Align::Min), |ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("Ejecuta para verlo por dentro").family(strong()).size(18.0));
-            ui.add(Label::new(soft(&t, "Aquí aparecen las variables, listas, matrices, árboles y grafos mientras cambian, con la explicación de cada paso.")).wrap());
+            ui.label(RichText::new("Aquí verás tu algoritmo por dentro").family(strong()).size(18.0));
+            ui.add(Label::new(soft(&t, "Al ejecutarlo aparecen sus variables, listas, matrices, árboles y grafos mientras cambian, con la explicación de cada paso.")).wrap());
         });
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| player::ghost(ui, &t, ridge));
     }

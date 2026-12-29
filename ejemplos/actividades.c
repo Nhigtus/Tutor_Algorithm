@@ -13,9 +13,8 @@ int comparar(const void *a, const void *b) {
     return x->fin - y->fin;
 }
 
-int main(void) {
-    Actividad lista[] = {{3, 9}, {1, 4}, {5, 7}, {0, 6}, {8, 11}};
-    int n = 5, fin_actual = 0, elegidas = 0;
+int seleccionar(Actividad lista[], int n) {
+    int fin_actual = 0, elegidas = 0;
     qsort(lista, n, sizeof(Actividad), comparar);
     for (int i = 0; i < n; i++) {
         if (lista[i].inicio >= fin_actual) {
@@ -24,6 +23,11 @@ int main(void) {
             elegidas++;
         }
     }
-    printf("Elegidas: %d\n", elegidas);
+    return elegidas;
+}
+
+int main(void) {
+    Actividad lista[] = {{3, 9}, {1, 4}, {5, 7}, {0, 6}, {8, 11}};
+    printf("Elegidas: %d\n", seleccionar(lista, 5));
     return 0;
 }

@@ -4,7 +4,7 @@
 use super::exec::{decode, Frame, Io, Stop, Val, FUNCS, R};
 use super::memory::{Kind, Memory, EMPTY, WRITTEN};
 use super::types::*;
-use crate::runner::trace::{Event, FrameSnap, Step, Value};
+use crate::runner::trace::{Block, Cell, Event, FrameSnap, Step, Value, Zone};
 use std::collections::HashMap;
 use std::time::Instant;
 
@@ -19,6 +19,8 @@ pub struct Batch {
     pub values: Vec<Value>,
     pub frames: Vec<FrameSnap>,
     pub steps: Vec<Step>,
+    pub blocks: Vec<Block>,
+    pub maps: Vec<Vec<usize>>,
     pub output: String,
 }
 
@@ -26,12 +28,18 @@ pub struct Recorder {
     values: HashMap<Value, usize>,
     frames: HashMap<FrameSnap, usize>,
     ids: HashMap<u64, u32>,
+    blocks: HashMap<Block, usize>,
+    maps: HashMap<Vec<usize>, usize>,
+    /// Qué guarda cada trozo de malloc, según los punteros que lo han señalado.
+    kinds: HashMap<u64, Ty>,
     pending: Batch,
     tail: Vec<u8>,
     out_len: usize,
     total: usize,
     max: usize,
     sent: Instant,
+    /// Solo cuenta: líneas ejecutadas dentro de funciones.
+    only_count: Option<usize>,
 }
 
 impl Recorder {
@@ -40,13 +48,25 @@ impl Recorder {
             values: HashMap::new(),
             frames: HashMap::new(),
             ids: HashMap::new(),
+            blocks: HashMap::new(),
+            maps: HashMap::new(),
+            kinds: HashMap::new(),
             pending: Batch::default(),
             tail: vec![],
             out_len: 0,
             total: 0,
             max,
             sent: Instant::now(),
+            only_count: None,
         }
+    }
+
+    pub fn counter(max: usize) -> Self {
+        Recorder { only_count: Some(0), ..Recorder::new(max) }
+    }
+
+    pub fn counted(&self) -> usize {
+        self.only_count.unwrap_or(0)
     }
 
     fn value(&mut self, v: Value) -> usize {
@@ -61,7 +81,7 @@ impl Recorder {
 
     /// Lo que imprime el programa. Una letra con tilde puede llegar por partes.
     pub fn print(&mut self, b: &[u8]) {
-        if self.out_len > 1_000_000 {
+        if self.out_len > 1_000_000 || self.only_count.is_some() {
             return;
         }
         self.tail.extend_from_slice(b);
@@ -107,6 +127,15 @@ impl Recorder {
         event: Event,
         ret: Option<(Val, Ty)>,
     ) -> R<()> {
+        if let Some(n) = &mut self.only_count {
+            if event == Event::Line {
+                self.total += 1;
+                *n += (frames.len() > 1) as usize;
+            }
+            // De vez en cuando pregunta si todavía interesa.
+            let quit = self.total % 4096 == 0 && !io.batch(Batch::default());
+            return if quit { Err(Stop::Killed) } else if self.total >= self.max { Err(Stop::Limit) } else { Ok(()) };
+        }
         let mut snaps = Vec::with_capacity(frames.len() + 1);
         let top: Vec<_> = p.globals.iter().zip(globals).map(|((v, _), at)| (v, *at)).collect();
         snaps.push(self.frame(p, mem, "", 0, &top, &[]));
@@ -123,12 +152,75 @@ impl Recorder {
             };
             self.value(v)
         });
-        self.pending.steps.push(Step { line, event, frames: snaps, out_len: self.out_len, returned });
+        let memory = Some(self.map(p, mem, globals, frames));
+        self.pending.steps.push(Step { line, event, frames: snaps, out_len: self.out_len, returned, memory });
         self.total += 1;
         if (self.pending.steps.len() >= 1000 || self.sent.elapsed().as_millis() > 200) && !self.flush(io) {
             return Err(Stop::Killed);
         }
         if self.total >= self.max { Err(Stop::Limit) } else { Ok(()) }
+    }
+
+    /// Todo lo que hay en la memoria: globales, pila y montón.
+    fn map(&mut self, p: &Program, mem: &Memory, globals: &[u64], frames: &[Frame]) -> usize {
+        let mut out: Vec<Block> = vec![];
+        let mut targets: Vec<(u64, Option<Ty>)> = vec![];
+        let mut add = |out: &mut Vec<Block>, targets: &mut Vec<_>, at: u64, zone: Zone, name: &str, ty: &Ty, vlas: &[usize]| {
+            let Some(b) = mem.block(at) else { return };
+            let mut e = Encoder { p, mem, ids: &mut self.ids, vlas, open: vec![], nodes: 0 };
+            let heap = matches!(zone, Zone::Heap(_));
+            let (cells, more) = if zone == Zone::Freed { (vec![], 0) } else { e.cells(at, ty, b.data.len(), heap, targets) };
+            out.push(Block { base: at, zone, name: name.into(), ty: p.show(ty), bytes: b.data.len(), cells, more });
+        };
+        for ((v, _), at) in p.globals.iter().zip(globals) {
+            add(&mut out, &mut targets, *at, Zone::Global, &v.name, &v.ty, &[]);
+        }
+        for (d, f) in frames.iter().enumerate() {
+            for (v, at) in p.funcs[f.func].vars.iter().zip(&f.vars).filter(|(v, at)| **at != 0 && !v.name.is_empty()) {
+                add(&mut out, &mut targets, *at, Zone::Stack(d + 1), &v.name, &v.ty, &f.vlas);
+            }
+        }
+        // Lo señalado puede señalar a su vez a otros trozos.
+        let mut seen: Vec<u64> = vec![];
+        while let Some((at, ty)) = targets.pop() {
+            let Some(b) = mem.block(at) else { continue };
+            let Kind::Heap(line) = b.kind else { continue };
+            if let Some(ty) = ty {
+                self.kinds.entry(b.base).or_insert(ty);
+            }
+            if seen.contains(&b.base) || seen.len() > 60 {
+                continue;
+            }
+            seen.push(b.base);
+            let ty = self.kinds.get(&b.base).cloned().unwrap_or(Ty::new(Type::Void));
+            let zone = if b.live { Zone::Heap(line) } else { Zone::Freed };
+            add(&mut out, &mut targets, b.base, zone, "", &ty, &[]);
+        }
+        // Lo que nadie señala sigue ocupando memoria.
+        for b in mem.heap.iter().filter(|b| !seen.contains(b)).take(60).map(|b| &mem.blocks[b]) {
+            let Kind::Heap(line) = b.kind else { continue };
+            let ty = self.kinds.get(&b.base).cloned().unwrap_or(Ty::new(Type::Void));
+            add(&mut out, &mut targets, b.base, Zone::Heap(line), "", &ty, &[]);
+        }
+        let ids: Vec<usize> = out
+            .into_iter()
+            .map(|b| {
+                if let Some(i) = self.blocks.get(&b) {
+                    return *i;
+                }
+                let i = self.blocks.len();
+                self.pending.blocks.push(b.clone());
+                self.blocks.insert(b, i);
+                i
+            })
+            .collect();
+        if let Some(i) = self.maps.get(&ids) {
+            return *i;
+        }
+        let i = self.maps.len();
+        self.pending.maps.push(ids.clone());
+        self.maps.insert(ids, i);
+        i
     }
 
     fn frame(&mut self, p: &Program, mem: &Memory, name: &str, args: usize, vars: &[(&Var, u64)], vlas: &[usize]) -> usize {
@@ -214,6 +306,69 @@ impl Encoder<'_> {
             _ if s.contains(&EMPTY) => atom("?"),
             t => self.plain(&decode(d, t), t, list),
         }
+    }
+
+    /// Las casillas de un bloque y cuántas no caben. Anota a dónde apuntan.
+    fn cells(&mut self, base: u64, t: &Ty, bytes: usize, heap: bool, targets: &mut Vec<(u64, Option<Ty>)>) -> (Vec<Cell>, usize) {
+        const SHOW: usize = 10;
+        let one = |text: String| (vec![Cell { label: String::new(), text, to: None, empty: false }], 0);
+        // Un trozo de malloc puede tener varios datos; una variable, solo el suyo.
+        let (elem, n) = match &**t {
+            Type::Void => return (vec![], 0),
+            Type::Array(e, _) | Type::Vla(e, _) => (e.clone(), self.len(t)),
+            _ if heap => (t.clone(), bytes / self.size(t).max(1)),
+            _ => (t.clone(), 1),
+        };
+        if elem.is_char() && (n > 1 || t.is_array()) {
+            let b = self.mem.block(base).unwrap();
+            if let Some(v) = self.text(&b.data, &b.state) {
+                return one(v.quoted(24));
+            }
+        }
+        if let (Type::Struct(i), 1) = (&*elem, n) {
+            let p = self.p;
+            let all: Vec<Cell> = p.structs[*i].fields.iter().map(|f| self.cell(base + f.off as u64, &f.ty, f.name.to_string(), targets)).collect();
+            let more = all.len().saturating_sub(SHOW);
+            return (all.into_iter().take(SHOW).collect(), more);
+        }
+        let size = self.size(&elem) as u64;
+        let label = |k: usize| if n > 1 { k.to_string() } else { String::new() };
+        let cells = (0..n.min(SHOW)).map(|k| self.cell(base + k as u64 * size, &elem, label(k), targets)).collect();
+        (cells, n.saturating_sub(SHOW))
+    }
+
+    fn cell(&mut self, at: u64, t: &Ty, label: String, targets: &mut Vec<(u64, Option<Ty>)>) -> Cell {
+        let n = self.size(t);
+        let known = self.mem.block(at).and_then(|b| {
+            let off = (at - b.base) as usize;
+            Some((b.data.get(off..off + n)?, b.state.get(off..off + n)?))
+        });
+        let Some((d, s)) = known.filter(|(_, s)| t.is_array() || matches!(**t, Type::Struct(_)) || !s.contains(&EMPTY)) else {
+            return Cell { label, text: "?".into(), to: None, empty: true };
+        };
+        let whole = s.iter().all(|s| *s == EMPTY);
+        if let Type::Ptr(x) = &**t {
+            let to = decode(d, t).ptr();
+            let place = self.mem.block(to).filter(|b| to != 0 && b.kind != Kind::Text && !matches!(**x, Type::Func(_)));
+            if let Some(b) = place {
+                let kind = (**x != Type::Void).then(|| x.clone());
+                // Un puntero al centro del trozo no dice de qué es el trozo completo.
+                targets.push((to, kind));
+                let size = match &**x {
+                    Type::Array(..) | Type::Vla(..) | Type::Void => 1,
+                    x => self.size(x).max(1),
+                };
+                let k = (to.saturating_sub(b.base) as usize) / size;
+                return Cell { label, text: "•".into(), to: Some((b.base, k)), empty: false };
+            }
+        }
+        let v = self.at(at, t, false);
+        let text = match &v {
+            // Un registro dentro de un arreglo: solo sus datos.
+            Value::Obj { f, .. } => format!("{{{}}}", f.iter().map(|(_, x)| x.quoted(8)).collect::<Vec<_>>().join(", ")),
+            v => v.quoted(20),
+        };
+        Cell { label, text: if whole { "?".into() } else { text }, to: None, empty: whole }
     }
 
     /// Un arreglo de char con su '\0' es un texto; sin él, son letras sueltas.

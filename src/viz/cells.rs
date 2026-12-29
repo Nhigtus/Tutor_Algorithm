@@ -59,6 +59,8 @@ fn draw(ui: &mut Ui, v: &VarView, bars: bool) {
     let avail = ui.available_width().max(80.0);
     let cw = (widest + 12.0 * v.scale).max(28.0 * v.scale).min(avail);
     let gap = 3.0;
+    // Con espacio de sobra, las casillas se ensanchan.
+    let cw = if v.stage { cw.max((avail / shown as f32 - gap).min(54.0 * v.scale)) } else { cw };
     let per_row = (((avail + gap) / (cw + gap)).floor() as usize).max(1);
     let rows = shown.div_ceil(per_row);
     let bars = bars && rows == 1;

@@ -9,7 +9,7 @@ use eframe::egui::{self, epaint::Mesh, pos2, vec2, Color32, CursorIcon, Key, Pos
 
 /// Altura del relieve en cada paso, de 0 a 1.
 #[derive(Default)]
-pub struct Profile(Vec<f32>);
+pub struct Profile(Vec<f32>, bool);
 
 impl Profile {
     pub fn build(program: &Program, trace: &Trace) -> Profile {
@@ -37,7 +37,13 @@ impl Profile {
             .collect();
         let lo = raw.iter().copied().fold(f32::MAX, f32::min);
         let hi = raw.iter().copied().fold(0.0, f32::max);
-        Profile(raw.iter().map(|x| (x - lo) / (hi - lo).max(1.0)).collect())
+        let main = trace.steps.iter().map(|s| s.frames.len()).min().unwrap_or(0) + (program.lang == crate::lang::Lang::C) as usize;
+        Profile(raw.iter().map(|x| (x - lo) / (hi - lo).max(1.0)).collect(), trace.steps.iter().any(|s| s.frames.len() > main))
+    }
+
+    /// ¿El programa llama a alguna función suya?
+    pub fn has_calls(&self) -> bool {
+        self.1
     }
 
     /// Altura en un punto de la línea de tiempo: el pico más alto de ese tramo.

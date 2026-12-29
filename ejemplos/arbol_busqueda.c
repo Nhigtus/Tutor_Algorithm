@@ -44,12 +44,17 @@ void liberar(Nodo *nodo) {
     }
 }
 
-int main(void) {
-    int datos[] = {50, 30, 70, 20, 40, 60};
+Nodo *construir(int datos[], int n) {
     Nodo *raiz = NULL;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < n; i++) {
         raiz = insertar(raiz, datos[i]);
     }
+    return raiz;
+}
+
+int main(void) {
+    int datos[] = {50, 30, 70, 20, 40, 60};
+    Nodo *raiz = construir(datos, 6);
     en_orden(raiz);
     printf("\n");
     liberar(raiz);

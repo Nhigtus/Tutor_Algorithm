@@ -33,7 +33,7 @@ impl Lang {
     }
     pub fn starter(self) -> &'static str {
         match self {
-            Lang::Python => "# Escribe tu algoritmo aquí o abre uno en la biblioteca.\n\n",
+            Lang::Python => "# Escribe tu algoritmo aquí o elige uno en «Algoritmos».\n\n",
             Lang::C => "#include <stdio.h>\n\nint main(void) {\n    printf(\"Hola\\n\");\n    return 0;\n}\n",
         }
     }

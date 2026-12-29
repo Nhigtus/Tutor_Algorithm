@@ -10,6 +10,8 @@ pub struct Heap;
 const LEFT: &[&str] = &["izq", "izquierda", "izquierdo", "left", "l"];
 const RIGHT: &[&str] = &["der", "derecha", "derecho", "right", "r"];
 const NEXT: &[&str] = &["sig", "siguiente", "next", "prox", "proximo", "próximo"];
+/// Un árbol que guarda alturas es un AVL: importa su equilibrio.
+const HEIGHT: &[&str] = &["altura", "alto", "height", "h", "fe", "factor", "equilibrio", "balance"];
 const MANY: &[&str] = &["hijos", "children"];
 
 struct Node {
@@ -17,6 +19,16 @@ struct Node {
     key: u64,
     label: String,
     kids: Vec<Option<usize>>,
+    /// Número que lo acompaña y si es un problema: el equilibrio de un AVL.
+    tag: Option<(String, bool)>,
+    /// Se pinta distinto: representa a su grupo.
+    chief: bool,
+}
+
+impl Node {
+    fn new(key: u64, label: String, kids: Vec<Option<usize>>) -> Node {
+        Node { key, label, kids, tag: None, chief: false }
+    }
 }
 
 struct Linked {
@@ -47,7 +59,26 @@ fn read(v: &Value) -> Option<Linked> {
     };
     let mut l = Linked { nodes: vec![], chain: false, cycle: false };
     add(root, &mut l);
+    let Value::Obj { f, .. } = root else { return None };
+    if !l.chain && field(f, HEIGHT).is_some() {
+        balance(&mut l.nodes, 0, 0);
+    }
     Some(l)
+}
+
+/// Altura de cada rama, y en cada nodo la diferencia entre sus dos lados.
+fn balance(nodes: &mut [Node], n: usize, level: usize) -> i64 {
+    let kids = nodes[n].kids.clone();
+    if level > 60 || kids.len() != 2 {
+        return 1;
+    }
+    let mut h = [0, 0];
+    for (k, x) in kids.iter().enumerate() {
+        h[k] = x.map_or(0, |x| balance(nodes, x, level + 1));
+    }
+    let d = h[0] - h[1];
+    nodes[n].tag = Some((if d > 0 { format!("+{d}") } else { d.to_string().replace('-', "−") }, d.abs() > 1));
+    1 + h[0].max(h[1])
 }
 
 fn add(v: &Value, l: &mut Linked) -> Option<usize> {
@@ -56,7 +87,7 @@ fn add(v: &Value, l: &mut Linked) -> Option<usize> {
         return None;
     };
     let n = l.nodes.len();
-    l.nodes.push(Node { key: *id as u64, label: v.object_label(), kids: vec![] });
+    l.nodes.push(Node::new(*id as u64, v.object_label(), vec![]));
     let kids = if let (Some(a), Some(b)) = (field(f, LEFT), field(f, RIGHT)) {
         vec![add(a, l), add(b, l)]
     } else if let Some(x) = field(f, NEXT) {
@@ -74,6 +105,10 @@ fn add(v: &Value, l: &mut Linked) -> Option<usize> {
 /// Una lista enlazada como (identificador, dato). `None` si es un árbol u otra cosa.
 pub fn read_chain(v: &Value) -> Option<Vec<(u64, String)>> {
     read(v).filter(|l| l.chain).map(|l| l.nodes.into_iter().map(|n| (n.key, n.label)).collect())
+}
+
+pub fn is_chain(v: &Value) -> bool {
+    read(v).is_some_and(|l| l.chain)
 }
 
 /// Identificadores de todos los nodos que se ven al dibujar este valor.
@@ -114,8 +149,16 @@ impl Visualizer for Nodes {
             chain(ui, v, &now, before.as_ref());
         } else {
             tree(ui, v, &now.nodes, before.map(|b| b.nodes).as_deref(), &pointers(v), &HashMap::new());
+            if now.nodes[0].tag.is_some() {
+                note(ui, v, "Junto a cada nodo: altura de su izquierda menos la de su derecha. Más de 1 pide una rotación.");
+            }
         }
     }
+}
+
+fn note(ui: &mut Ui, v: &VarView, text: &str) {
+    let text = egui::RichText::new(text).size(11.5 * v.scale).color(v.theme.texto_suave);
+    ui.add(egui::Label::new(text).wrap());
 }
 
 fn positions(ui: &Ui, v: &VarView, nodes: &[Node]) -> (Vec<Pos2>, egui::Vec2, f32) {
@@ -123,12 +166,15 @@ fn positions(ui: &Ui, v: &VarView, nodes: &[Node]) -> (Vec<Pos2>, egui::Vec2, f3
     let radius = nodes.iter().map(|n| text_width(ui, &n.label, &font) / 2.0 + 6.0).fold(15.0 * v.scale, f32::max).min(40.0 * v.scale);
     let kids: Vec<_> = nodes.iter().map(|n| n.kids.clone()).collect();
     let widths = vec![radius * 2.0; nodes.len()];
-    let (at, w) = tidy::layout(if nodes.is_empty() { &[] } else { &[0] }, &kids, &widths, 7.0 * v.scale);
+    let inner: Vec<usize> = kids.iter().flatten().flatten().copied().collect();
+    let roots: Vec<usize> = (0..nodes.len()).filter(|n| !inner.contains(n)).collect();
+    let gap = if nodes.iter().any(|n| n.tag.is_some()) { 20.0 } else { 7.0 };
+    let (at, w) = tidy::layout(&roots, &kids, &widths, gap * v.scale);
     let row = radius * 2.0 + 26.0 * v.scale;
     let top = radius + 16.0 * v.scale;
     let depth = at.iter().map(|a| a.1).max().unwrap_or(0);
     let pos = at.iter().map(|(x, l)| pos2(*x + 4.0, top + *l as f32 * row)).collect();
-    (pos, vec2(w + 8.0, top + depth as f32 * row + radius + 4.0), radius)
+    (pos, vec2(w + 8.0 + if gap > 7.0 { 18.0 } else { 0.0 }, top + depth as f32 * row + radius + 4.0), radius)
 }
 
 fn tree(
@@ -140,6 +186,16 @@ fn tree(
     access: &HashMap<u64, bool>,
 ) {
     let t = v.theme;
+    // En la vista «Ver» el árbol crece hasta aprovechar el espacio.
+    let grown;
+    let mut v = v;
+    if v.stage {
+        let (_, full, _) = positions(ui, v, nodes);
+        let room = vec2(ui.available_width() * 0.94, ui.clip_rect().height() * 0.56);
+        let k = (room.x / full.x).min(room.y / full.y).clamp(1.0, 1.7);
+        grown = VarView { scale: v.scale * k, accesses: v.accesses.clone(), ..*v };
+        v = &grown;
+    }
     let (now, size, radius) = positions(ui, v, nodes);
     let old: HashMap<u64, (Pos2, &str)> = before
         .map(|b| {
@@ -169,7 +225,13 @@ fn tree(
             let changed = old.get(&n.key).is_some_and(|(_, l)| *l != n.label);
             let r = if fresh { radius * (0.3 + 0.7 * v.t) } else { radius };
             let name = names.get(&n.key);
-            let fill = if fresh || changed { t.cambia.into() } else { Color32::from(t.casilla) };
+            let fill = if fresh || changed {
+                t.cambia.into()
+            } else if n.chief {
+                mix(t.casilla, t.visitado, 0.55)
+            } else {
+                Color32::from(t.casilla)
+            };
             let ring: (f32, Color32) = match (access.get(&n.key), name) {
                 (Some(true), _) | (None, Some(_)) => (3.0, t.acento.into()),
                 (Some(false), _) => (3.0, t.lee.into()),
@@ -179,6 +241,10 @@ fn tree(
             p.circle_stroke(*c, r, ring);
             let ink = if fresh || changed { Color32::from_rgb(28, 22, 8) } else { t.texto.into() };
             p.text(*c, Align2::CENTER_CENTER, &n.label, v.font(13.0), ink);
+            if let Some((tag, bad)) = &n.tag {
+                let ink = if *bad { t.error } else { t.texto_suave };
+                p.text(*c + vec2(r + 3.0, -r * 0.55), Align2::LEFT_CENTER, tag, v.font(if *bad { 13.0 } else { 11.0 }), ink.into());
+            }
             if let Some(s) = name {
                 p.text(*c - vec2(0.0, r + 1.0), Align2::CENTER_BOTTOM, s, v.font(11.0), t.acento.into());
             }
@@ -232,6 +298,105 @@ fn chain(ui: &mut Ui, v: &VarView, l: &Linked, before: Option<&Linked>) {
     }
 }
 
+/// Conjuntos disjuntos: una lista en la que cada quien dice quién es su padre.
+pub struct Sets;
+
+const PARENT: &[&str] = &["padre", "parent", "repres", "conjunto", "dsu", "lider", "líder", "jefe"];
+
+fn is_parent(name: &str) -> bool {
+    let l = name.to_lowercase();
+    PARENT.iter().any(|w| l.contains(w))
+}
+
+/// (nombre de cada elemento, su padre). Sin padre, o si es él mismo, representa al grupo.
+fn sets(v: &Value) -> Option<Vec<(String, Option<usize>)>> {
+    let out: Vec<(String, Option<usize>)> = match v {
+        Value::Seq { t, i, .. } if t == "list" => i
+            .iter()
+            .enumerate()
+            .map(|(k, x)| {
+                let up = match x {
+                    Value::Atom { v } if v == "?" || v == "None" => None,
+                    x => usize::try_from(x.int()?).ok(),
+                };
+                Some((k.to_string(), up.filter(|u| *u != k)))
+            })
+            .collect::<Option<_>>()?,
+        Value::Map { i, .. } => i
+            .iter()
+            .map(|(k, x)| {
+                let up = i.iter().position(|(q, _)| q == x);
+                (up.is_some() || matches!(x, Value::Atom { v } if v == "None")).then(|| (k.text_max(8), up.filter(|_| k != x)))
+            })
+            .collect::<Option<_>>()?,
+        _ => return None,
+    };
+    let n = out.len();
+    if !(2..=40).contains(&n) || out.iter().any(|(_, u)| u.is_some_and(|u| u >= n)) {
+        return None;
+    }
+    // Todos deben llegar a un representante.
+    for k in 0..n {
+        let (mut x, mut left) = (k, n);
+        while let Some(u) = out[x].1 {
+            x = u;
+            left = left.checked_sub(1)?;
+        }
+    }
+    Some(out)
+}
+
+/// La lista, sola o dentro de un objeto como `Conjuntos(padre=[…], rango=[…])`.
+fn parents(v: &Value) -> Option<&Value> {
+    match v {
+        Value::Obj { f, .. } => f.iter().find(|(k, x)| is_parent(k) && sets(x).is_some()).map(|(_, x)| x),
+        v => Some(v),
+    }
+}
+
+impl Visualizer for Sets {
+    fn name(&self) -> &'static str {
+        "Conjuntos"
+    }
+    fn score(&self, name: &str, v: &Value) -> u8 {
+        let object = matches!(v, Value::Obj { .. });
+        match parents(v).and_then(sets) {
+            Some(_) if object || is_parent(name) => 84,
+            Some(s) if s.iter().any(|x| x.1.is_some()) => 4,
+            _ => 0,
+        }
+    }
+    fn draw(&self, ui: &mut Ui, v: &VarView) {
+        let nodes = |v: &Value| -> Option<Vec<Node>> {
+            let s = parents(v).and_then(sets)?;
+            let kids = |k: usize| (0..s.len()).filter(|x| s[*x].1 == Some(k)).map(Some).collect();
+            Some(s.iter().enumerate().map(|(k, x)| Node { chief: x.1.is_none(), ..Node::new(k as u64, x.0.clone(), kids(k)) }).collect())
+        };
+        let Some(now) = nodes(v.value) else { return };
+        let before = v.before.and_then(nodes);
+        let find = |x: &Value| now.iter().find(|n| n.label == x.text_max(8)).map(|n| n.key);
+        let (mut names, mut access): (HashMap<u64, String>, _) = (HashMap::new(), HashMap::new());
+        for (n, i) in v.pointers(0) {
+            if let Some(k) = find(&Value::Num { v: i.to_string() }) {
+                let s = names.entry(k).or_default();
+                if !s.is_empty() {
+                    s.push_str(", ");
+                }
+                s.push_str(&n);
+            }
+        }
+        for (idx, write) in v.current() {
+            if let Some(k) = find(&idx[0]) {
+                *access.entry(k).or_insert(write) |= write;
+            }
+        }
+        tree(ui, v, &now, before.as_deref(), &names, &access);
+        let groups = now.iter().filter(|n| n.chief).count();
+        let text = if groups == 1 { "1 conjunto".to_string() } else { format!("{groups} conjuntos") };
+        note(ui, v, &format!("{text}. En verde, quien representa a cada uno."));
+    }
+}
+
 impl Visualizer for Heap {
     fn name(&self) -> &'static str {
         "Montículo"
@@ -251,7 +416,7 @@ impl Visualizer for Heap {
         let nodes = |items: &[Value], key: &dyn Fn(usize) -> u64| -> Vec<Node> {
             let kid = |k: usize| (k < items.len()).then_some(k);
             (0..items.len())
-                .map(|i| Node { key: key(i), label: items[i].text_max(8), kids: vec![kid(2 * i + 1), kid(2 * i + 2)] })
+                .map(|i| Node::new(key(i), items[i].text_max(8), vec![kid(2 * i + 1), kid(2 * i + 2)]))
                 .collect()
         };
         let from = moves(old, items);
@@ -285,6 +450,28 @@ mod tests {
     fn last(src: &str, name: &str) -> Value {
         let (t, _) = run_blocking(crate::lang::Lang::Python, src, &[]);
         t.lookup(t.steps.len() - 1, name).unwrap().clone()
+    }
+
+    #[test]
+    fn conjuntos_disjuntos() {
+        let list = |s: &str| last(&format!("padre = {s}\n"), "padre");
+        let up = |v: &Value| sets(v).map(|s| s.iter().map(|x| x.1).collect::<Vec<_>>());
+        assert_eq!(up(&list("[0, 0, 1, 3]")), Some(vec![None, Some(0), Some(1), None]));
+        assert_eq!(up(&list("[1, 0]")), None, "nadie representa al grupo");
+        assert_eq!(up(&list("[0, 9]")), None);
+        assert_eq!(up(&list("{'A': 'A', 'B': 'A'}")), Some(vec![None, Some(0)]));
+        assert_eq!(Sets.score("padre", &list("[0, 1, 2]")), 84);
+        assert_eq!(Sets.score("lista", &list("[7, 2, 9]")), 0);
+        let class = "class C:\n    def __init__(s): s.padre = [0, 0]; s.rango = [1, 0]\nc = C()\n";
+        assert_eq!(Sets.score("c", &last(class, "c")), 84);
+    }
+
+    #[test]
+    fn equilibrio_de_un_avl() {
+        let src = "class N:\n    def __init__(s, v, a=None, b=None):\n        s.valor, s.altura, s.izq, s.der = v, 0, a, b\nx = N(1, None, N(2, None, N(3)))\n";
+        let l = read(&last(src, "x")).unwrap();
+        let tags: Vec<_> = l.nodes.iter().map(|n| n.tag.clone().unwrap()).collect();
+        assert_eq!(tags, [("−2".to_string(), true), ("−1".into(), false), ("0".into(), false)]);
     }
 
     #[test]

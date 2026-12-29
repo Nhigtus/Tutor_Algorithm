@@ -8,6 +8,11 @@ def hanoi(n, origen, destino, auxiliar):
     hanoi(n - 1, auxiliar, destino, origen)
 
 
-torres = {"A": [3, 2, 1], "B": [], "C": []}
-hanoi(3, "A", "C", "B")
+def resolver(n):
+    torres["A"] = list(range(n, 0, -1))
+    hanoi(n, "A", "C", "B")
+
+
+torres = {"A": [], "B": [], "C": []}
+resolver(3)
 print(torres)
